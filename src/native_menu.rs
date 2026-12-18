@@ -20,15 +20,7 @@ use crate::menu::{Menu, MenuItem};
 use serde::{Deserialize, Serialize};
 
 /// A click on a main menu item.
-#[derive(
-    Clone,
-    PartialEq,
-    Debug,
-    Serialize,
-    Deserialize,
-    gpui::private::schemars::JsonSchema,
-    gpui::Action
-)]
+#[derive(Clone, PartialEq, Debug, Serialize, Deserialize, gpui::private::schemars::JsonSchema, gpui::Action)]
 #[action(namespace = dual_commander)]
 pub struct MenuCommand(pub Action);
 

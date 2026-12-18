@@ -12,6 +12,7 @@ use crate::config::TabState;
 use crate::dialogs::{InputDialog, OptionsDialog};
 use crate::lister::ListerView;
 use crate::menu::{Menu, MenuItem};
+use crate::native_menu::MenuCommand;
 use gpui::{
     point, px, size, ClipboardItem, Entity, ExternalPaths, FileDropEvent, MouseButton, TestAppContext,
     VisualTestContext, WindowHandle,
@@ -1930,6 +1931,28 @@ fn menu_clicks_wait_for_the_open_dialog() {
     assert!(!h.has_dialog());
     h.update(|a, cx| a.menu_clicked(cx, Action::About));
     assert!(matches!(h.app().dialog, Some(Dialog::Message { .. })));
+}
+
+#[test]
+fn native_menu_commands_dispatch_to_the_app() {
+    let mut h = harness();
+    h.update(|_, cx| {
+        cx.bind_keys([gpui::KeyBinding::new(
+            "f20",
+            MenuCommand { action: Action::Mkdir },
+            None,
+        )])
+    });
+    h.cx.dispatch_keystroke(
+        h.window.into(),
+        gpui::Keystroke {
+            modifiers: gpui::Modifiers::default(),
+            key: "f20".into(),
+            key_char: None,
+        },
+    );
+    h.frame();
+    assert!(is_mkdir_dialog(&h.app()));
 }
 
 #[test]

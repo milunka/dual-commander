@@ -105,10 +105,7 @@ fn install_native_menu(cx: &mut gpui::App) {
     });
     cx.on_action(|c: &nm::MenuCommand, cx| {
         let a = c.action;
-        with_main(cx, |app, window, cx| {
-            app.menu_clicked(cx, a);
-            app.after_event(window, cx);
-        });
+        with_main(cx, |app, window, cx| app.native_menu_command(a, window, cx));
     });
 }
 
@@ -160,6 +157,11 @@ impl Cols {
 }
 
 impl App {
+    fn native_menu_command(&mut self, a: Action, window: &mut Window, cx: &mut Context<Self>) {
+        self.menu_clicked(cx, a);
+        self.after_event(window, cx);
+    }
+
     /// The application's main window view.
     fn create(st: Persisted, args: &[String], window: &mut Window, cx: &mut Context<Self>) -> Self {
         let (tx, mut rx) = futures::channel::mpsc::unbounded::<()>();
@@ -2112,6 +2114,9 @@ impl Render for App {
             .text_size(px(fs))
             .font_family(wd::UI_FONT)
             .on_key_down(cx.listener(Self::key_down))
+            .on_action(cx.listener(|app, c: &crate::native_menu::MenuCommand, window, cx| {
+                app.native_menu_command(c.action, window, cx);
+            }))
             .on_modifiers_changed(cx.listener(|app, ev: &ModifiersChangedEvent, _, _| {
                 app.modifiers = keys::Modifiers::from_gpui(&ev.modifiers);
             }))

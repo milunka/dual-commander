@@ -852,7 +852,7 @@ impl App {
                     .px(px(style.button_x))
                     .py(px(style.button_y))
                     .truncate()
-                    .debug_selector(move || format!("fkey-{i}").into())
+                    .debug_selector(move || format!("fkey-{i}"))
                     .on_click(cx.listener(move |app, _, window, cx| {
                         if app.panel_mode() {
                             app.action(cx, a);
@@ -1140,7 +1140,7 @@ impl App {
                 }
                 let on = i == self.panels[side].active;
                 wd::tab(("tab", side * 1000 + i), title, &c, on)
-                    .debug_selector(move || format!("panel-tab-{side}-{i}").into())
+                    .debug_selector(move || format!("panel-tab-{side}-{i}"))
                     .tooltip(wd::tip(t.loc.display(), &c))
                     .on_mouse_down(
                         MouseButton::Left,

@@ -1802,11 +1802,14 @@ fn macos_function_keys_are_compact_and_sit_inside_window_corners() {
     assert!(mac.gap < desktop.gap);
     assert!(mac.outer_x > desktop.outer_x);
 
-    let h = harness();
+    let mut h = harness();
     let bar = h.cx.debug_bounds("fkey-bar").expect("function-key bar is drawn");
-    for i in 0..7 {
+    for (i, selector) in ["fkey-0", "fkey-1", "fkey-2", "fkey-3", "fkey-4", "fkey-5", "fkey-6"]
+        .into_iter()
+        .enumerate()
+    {
         let button =
-            h.cx.debug_bounds(&format!("fkey-{i}"))
+            h.cx.debug_bounds(selector)
                 .unwrap_or_else(|| panic!("function key {i} is drawn"));
         assert!(button.origin.x >= bar.origin.x);
         assert!(button.origin.x + button.size.width <= bar.origin.x + bar.size.width);

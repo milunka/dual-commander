@@ -1642,6 +1642,11 @@ fn file_list_column_dividers_resize_and_persist_independently() {
     let mods = gpui::Modifiers::default();
     for i in 0..4 {
         let divider = h.app().geo.borrow().coldivs[0][i].1.center();
+        assert_eq!(
+            h.app().column_divider_at(divider),
+            Some((0, i)),
+            "the resize hitbox covers the painted divider"
+        );
         let before = h.app().geo.borrow().colwidths[0];
         let delta = 8.0;
         let target = point(divider.x + px(delta), divider.y);

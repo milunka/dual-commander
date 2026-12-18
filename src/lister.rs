@@ -362,10 +362,20 @@ impl Render for ListerView {
             self.title = title;
         }
         let entity = cx.entity();
+        let prepaint_entity = entity.clone();
         let colors = self.colors;
         let content = canvas(
-            |_, _, _| (),
-            move |b, _, window, cx| {
+            move |b, window, cx| {
+                prepaint_entity.update(cx, |this, _| {
+                    this.viewer
+                        .selectable_text_bounds(b)
+                        .map(|bounds| window.insert_hitbox(bounds, gpui::HitboxBehavior::Normal))
+                })
+            },
+            move |b, hitbox, window, cx| {
+                if let Some(hitbox) = hitbox {
+                    window.set_cursor_style(gpui::CursorStyle::IBeam, &hitbox);
+                }
                 entity.update(cx, |this, cx| {
                     this.viewer.paint(b, window, cx, &colors);
                     if this.viewer.loading() {

@@ -1076,6 +1076,11 @@ impl Viewer {
         self.dragging_text = false;
     }
 
+    pub(crate) fn selectable_text_bounds(&self, b: Bounds<Pixels>) -> Option<Bounds<Pixels>> {
+        (self.mode == Mode::Text && self.error.is_none())
+            .then(|| rect(wd::x(&b) + 4.0, wd::y(&b) + 2.0, wd::w(&b) - 18.0, wd::h(&b) - 2.0))
+    }
+
     fn scrollbar_to(&mut self, p: Point<Pixels>) {
         let t = self.geo.track;
         let thumb_h = 24.0f32.min(wd::h(&t));
@@ -1172,12 +1177,14 @@ impl Viewer {
         let cw = wd::char_width(window, &font, fs, 'M').max(1.0);
         let rh = (fs * 1.3).round().max(1.0);
         let sb_w = 12.0;
-        let text_rect = rect(
-            wd::x(&b) + 4.0,
-            wd::y(&b) + 2.0,
-            wd::w(&b) - sb_w - 6.0,
-            wd::h(&b) - 2.0,
-        );
+        let text_rect = self.selectable_text_bounds(b).unwrap_or_else(|| {
+            rect(
+                wd::x(&b) + 4.0,
+                wd::y(&b) + 2.0,
+                wd::w(&b) - sb_w - 6.0,
+                wd::h(&b) - 2.0,
+            )
+        });
         self.rows = ((wd::h(&text_rect) / rh).floor() as usize).max(1);
         self.cols = ((wd::w(&text_rect) / cw).floor() as usize).max(8);
         self.geo.text = text_rect;
@@ -1606,6 +1613,23 @@ mod tests {
         let t = v.text();
         let (e, _) = line_end(t, v.top);
         String::from_utf8_lossy(&t[v.top..e]).into_owned()
+    }
+
+    #[test]
+    fn only_text_mode_has_a_text_selection_cursor_region() {
+        let (tmp, mut v) = viewer_for(b"hello", "cursor.txt");
+        let b = rect(10.0, 20.0, 300.0, 200.0);
+        let text = v.selectable_text_bounds(b).unwrap();
+        assert_eq!(text, rect(14.0, 22.0, 282.0, 198.0));
+        assert!(!text.contains(&point(px(300.0), px(30.0))), "scrollbar is excluded");
+
+        v.set_mode(Mode::Binary);
+        assert!(v.selectable_text_bounds(b).is_none());
+        v.set_mode(Mode::Hex);
+        assert!(v.selectable_text_bounds(b).is_none());
+        v.set_mode(Mode::Image);
+        assert!(v.selectable_text_bounds(b).is_none());
+        drop(tmp);
     }
 
     #[test]

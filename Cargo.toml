@@ -21,6 +21,7 @@ gpui_platform = { version = "0.3.0", features = ["wayland", "x11", "font-kit"] }
 futures = "0.3"
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
+schemars = { version = "1", features = ["derive"] }
 # Reads the state saved by versions built on eframe (app.ron), once.
 ron = "0.12"
 

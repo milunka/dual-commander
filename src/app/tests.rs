@@ -1044,18 +1044,125 @@ fn clipboard_copy_and_paste_files() {
     let mut h = harness();
     h.goto("alpha.txt");
     h.press(Key::C, CTRL);
-    let text = h
-        .app()
-        .clipboard
-        .as_ref()
-        .map(|c| c.text.clone())
-        .expect("Ctrl+C copies files");
-    assert_eq!(h.clipboard(), Some(text), "the paths are on the system clipboard too");
+    assert!(
+        h.app().clipboard.as_ref().is_some_and(|c| !c.cut),
+        "Ctrl+C copies files"
+    );
     h.press(Key::Tab, NONE);
     h.press(Key::V, CTRL);
     h.wait_ops();
     assert!(h.right.join("alpha.txt").exists());
     assert!(h.left.join("alpha.txt").exists());
+}
+
+#[test]
+fn ctrl_c_puts_real_files_on_the_system_clipboard() {
+    let mut h = harness();
+    h.goto("alpha.txt");
+    h.press(Key::C, CTRL);
+    let files = h.update(|app, _| app.os_clipboard.files());
+    assert_eq!(
+        files,
+        Some(vec![h.left.join("alpha.txt")]),
+        "other apps can paste the file"
+    );
+    assert_eq!(h.clipboard(), None, "no paths as text: the file list replaces them");
+}
+
+#[test]
+fn ctrl_c_puts_all_selected_files_on_the_system_clipboard() {
+    let mut h = harness();
+    h.goto("alpha.txt");
+    h.press(Key::Insert, NONE);
+    h.press(Key::Insert, NONE);
+    h.press(Key::C, CTRL);
+    let files = h
+        .update(|app, _| app.os_clipboard.files())
+        .expect("files on the clipboard");
+    assert!(crate::os_clipboard::same_files(
+        &files,
+        &[h.left.join("alpha.txt"), h.left.join("beta.txt")]
+    ));
+}
+
+#[test]
+fn ctrl_v_pastes_files_copied_in_another_application() {
+    let mut h = harness();
+    let outside = h._tmp.path().join("outside.txt");
+    fs::write(&outside, "from finder").unwrap();
+    h.update(|app, _| app.os_clipboard.set_files(std::slice::from_ref(&outside)))
+        .unwrap();
+    h.press(Key::Tab, NONE);
+    h.press(Key::V, CTRL);
+    h.wait_ops();
+    assert_eq!(fs::read_to_string(h.right.join("outside.txt")).unwrap(), "from finder");
+    assert!(outside.exists(), "pasting copies, never moves, foreign files");
+}
+
+#[test]
+fn ctrl_v_with_foreign_files_ignores_our_older_copy() {
+    let mut h = harness();
+    h.goto("alpha.txt");
+    h.press(Key::C, CTRL);
+    let outside = h._tmp.path().join("other.txt");
+    fs::write(&outside, "x").unwrap();
+    h.update(|app, _| app.os_clipboard.set_files(std::slice::from_ref(&outside)))
+        .unwrap();
+    h.press(Key::Tab, NONE);
+    h.press(Key::V, CTRL);
+    h.wait_ops();
+    assert!(h.right.join("other.txt").exists());
+    assert!(!h.right.join("alpha.txt").exists());
+    assert!(h.app().clipboard.is_none(), "the stale copy is forgotten");
+}
+
+#[test]
+fn ctrl_x_keeps_paths_as_text_and_files_off_the_system_clipboard() {
+    let mut h = harness();
+    h.goto("beta.txt");
+    h.press(Key::X, CTRL);
+    assert_eq!(h.update(|app, _| app.os_clipboard.files()), None);
+    assert_eq!(
+        h.clipboard(),
+        Some(h.left.join("beta.txt").to_string_lossy().into_owned())
+    );
+}
+
+#[test]
+fn ctrl_x_after_ctrl_c_still_moves() {
+    let mut h = harness();
+    h.goto("alpha.txt");
+    h.press(Key::C, CTRL);
+    h.goto("beta.txt");
+    h.press(Key::X, CTRL);
+    h.press(Key::Tab, NONE);
+    h.press(Key::V, CTRL);
+    h.wait_ops();
+    assert!(h.right.join("beta.txt").exists());
+    assert!(!h.left.join("beta.txt").exists(), "moved, not copied");
+    assert!(!h.right.join("alpha.txt").exists());
+}
+
+#[test]
+fn ctrl_v_with_files_refuses_a_non_directory_panel() {
+    let mut h = harness();
+    let outside = h._tmp.path().join("z.txt");
+    fs::write(&outside, "z").unwrap();
+    h.update(|app, _| {
+        app.os_clipboard.set_files(std::slice::from_ref(&outside)).unwrap();
+        app.tab_mut().loc = Location::List {
+            title: "results".into(),
+            base: PathBuf::from("/"),
+            items: Arc::new(Vec::new()),
+        };
+    });
+    h.press(Key::V, CTRL);
+    assert!(h.app().ops.is_empty(), "nothing was started");
+    assert!(
+        matches!(h.app().dialog, Some(Dialog::Message { .. })),
+        "an error is shown"
+    );
+    assert!(!h.left.join("z.txt").exists());
 }
 
 #[test]

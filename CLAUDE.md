@@ -114,6 +114,12 @@ TC-style keys can't go through normal widget focus handling: typed letters have 
 - Client-side decorations: GNOME on Wayland draws no title bar or border, and GPUI then reports `Decorations::Client`. Both windows check `widgets::client_decorated`: their menu bar becomes the title bar (`widgets::title_drag_area` and `widgets::window_buttons`, in the desktop's `cx.button_layout()`), and `widgets::window_frame` adds the invisible resize border (`FRAME_INSET`, none on tiled or maximized sides). The test window can't minimize, zoom or move (it panics), so tests only check that these parts are drawn (`simulate_window_decorations_change`, `debug_bounds("window-close")`) and click Close.
 - Every event handler ends with `App::after_event`: it polls background results (so quick view and finished work show at once), opens requested Lister windows and redraws. Mouse handlers that need the app context for an action set `pending_action` (see `App::on_mouse`).
 
+### File clipboard (`os_clipboard.rs`)
+- GPUI's clipboard writes only text and images, so Ctrl+C puts a real file list on the system clipboard through `arboard` (`OsClipboard`: NSURL on macOS, CF_HDROP on Windows, `text/uri-list` on X11 and Wayland). Other apps can paste the files; if that fails, the paths go on the clipboard as text through GPUI.
+- Ctrl+X puts only the paths as text (another app would copy instead of moving) and remembers the cut in `App::clipboard` (`FileClip`).
+- Ctrl+V (`App::paste_from_os`): our own pending cut moves; otherwise files on the system clipboard (copied here or in another app) are copied into the panel directory; otherwise the text goes to `App::paste` (command line).
+- `App::with_state` uses `OsClipboard::memory()`, so the tests never touch the real clipboard; only `App::create` switches to `OsClipboard::system()`.
+
 ### Panel data model (`panel.rs`, `listing.rs`)
 - `Location` is one of three kinds:
   - `Fs(path)`: a real directory.

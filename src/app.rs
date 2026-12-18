@@ -11,6 +11,7 @@ use crate::listing::{Entry, Location};
 use crate::multirename::MultiRename;
 use crate::notify::Notifier;
 use crate::ops::{self, OpHandle, OpKind, OpRequest};
+use crate::os_clipboard::{self, OsClipboard};
 use crate::panel::{Panel, ShowFilter, Tab};
 use crate::text_field::{FieldKey, TextField};
 use crate::theme::{self, Colors};
@@ -234,6 +235,8 @@ pub struct App {
     pub(crate) drives: SharedDrives,
     pub(crate) modifiers: Modifiers,
     pub(crate) clipboard: Option<FileClip>,
+    /// Files on the system clipboard (an in-memory clipboard in the tests).
+    pub(crate) os_clipboard: OsClipboard,
     pub(crate) quick: Option<QuickSearch>,
     pub(crate) split: f32,
     pub(crate) last_poll: f64,
@@ -335,6 +338,7 @@ impl App {
             drives,
             modifiers: Modifiers::NONE,
             clipboard: None,
+            os_clipboard: OsClipboard::memory(),
             quick: None,
             split: if st.split > 0.05 && st.split < 0.95 {
                 st.split
@@ -1643,8 +1647,14 @@ impl App {
                     .map(|p| p.to_string_lossy().into_owned())
                     .collect::<Vec<_>>()
                     .join("\n");
-                cx.write_to_clipboard(ClipboardItem::new_string(text.clone()));
                 let cut = a == Action::CutClipboard;
+                // Ctrl+C puts a real file list on the system clipboard, so the
+                // files can be pasted into other applications. Ctrl+X keeps
+                // putting only the paths there: other applications would copy
+                // the files instead of moving them.
+                if cut || self.os_clipboard.set_files(&paths).is_err() {
+                    cx.write_to_clipboard(ClipboardItem::new_string(text.clone()));
+                }
                 self.flash(format!(
                     "{} item(s) {} to clipboard",
                     paths.len(),
@@ -1652,10 +1662,7 @@ impl App {
                 ));
                 self.clipboard = Some(FileClip { paths, cut, text });
             }
-            Action::PasteClipboard => {
-                let text = cx.read_from_clipboard().and_then(|c| c.text());
-                self.paste(cx, text)
-            }
+            Action::PasteClipboard => self.paste_from_os(cx),
             Action::Hotlist => self.hotlist_dialog(),
             Action::CalcSpace => {
                 let targets = self.tab().targets();
@@ -2312,6 +2319,36 @@ impl App {
         self.dialog = Some(Dialog::Properties {
             title: "Properties".into(),
             lines,
+        });
+    }
+
+    /// Ctrl+V: paste whatever the system clipboard holds. Files (copied here
+    /// or in another application) are copied into the current directory;
+    /// text goes through [`App::paste`] (our own cut, or the command line).
+    fn paste_from_os(&mut self, cx: &mut gpui::App) {
+        let text = cx.read_from_clipboard().and_then(|c| c.text());
+        let our_cut = self
+            .clipboard
+            .as_ref()
+            .is_some_and(|c| c.cut && text.as_deref().is_some_and(|t| t.trim() == c.text.trim()));
+        let files = if our_cut { None } else { self.os_clipboard.files() };
+        let Some(files) = files else {
+            return self.paste(cx, text);
+        };
+        let Some(dest) = self.tab().loc.as_fs().map(Path::to_path_buf) else {
+            return self.error("Can only paste into a normal directory.");
+        };
+        let ours = self
+            .clipboard
+            .as_ref()
+            .is_some_and(|c| !c.cut && os_clipboard::same_files(&c.paths, &files));
+        if !ours {
+            self.clipboard = None;
+        }
+        self.start_op(OpRequest {
+            kind: OpKind::Copy,
+            sources: files,
+            dest,
         });
     }
 

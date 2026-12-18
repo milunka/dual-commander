@@ -149,6 +149,7 @@ impl App {
         });
         let mut app = App::with_state(st, args, notifier);
         app.save_on_exit = true;
+        app.os_clipboard = crate::os_clipboard::OsClipboard::system();
         app.native_menu = cfg!(target_os = "macos");
         if app.native_menu {
             let menus = app.menu_model();

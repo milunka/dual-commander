@@ -20,6 +20,7 @@ pub mod multirename;
 mod native_menu;
 pub mod notify;
 pub mod ops;
+pub mod os_clipboard;
 pub mod panel;
 pub mod search;
 pub mod text_field;

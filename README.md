@@ -42,7 +42,10 @@ fallback) on Linux. The result is a single native executable.
 * Directory hotlist (Ctrl+D), directory history (Alt+Down, Alt+Left/Right),
   compare directories (Shift+F2), branch view (Ctrl+B), occupied space (Ctrl+L,
   Space on a directory), file properties (Alt+Enter), file clipboard
-  (Ctrl+C / Ctrl+X / Ctrl+V), drag & drop between panels and from other apps.
+  (Ctrl+C / Ctrl+X / Ctrl+V) shared with other apps: Ctrl+C puts real files on
+  the system clipboard (Finder, Explorer, Nautilus, Dolphin, mail and chat apps
+  can paste them) and Ctrl+V pastes files copied elsewhere, drag & drop between
+  panels and from other apps.
 * Command line: typed letters go to the command line like in TC; `cd <dir>`
   changes the panel directory; Enter runs a command, Shift+Enter runs it in a
   terminal window that stays open.
@@ -187,7 +190,7 @@ Press **F1** in the application for the complete list. The most important ones:
 | Ctrl+M | Multi-Rename tool |
 | Ctrl+T / Ctrl+W / Ctrl+Tab | New tab / close tab / next tab |
 | Ctrl+Up | Open directory under cursor in a new tab |
-| Ctrl+C / Ctrl+X / Ctrl+V | Copy / cut / paste files |
+| Ctrl+C / Ctrl+X / Ctrl+V | Copy / cut / paste files (Ctrl+C and Ctrl+V work with other apps; cut stays inside Dual Commander) |
 | Ctrl+Enter / Ctrl+Shift+Enter / Ctrl+P | Name / full path / current path to the command line |
 | Alt+Enter | Properties |
 | Ctrl+R, F2 | Reread |

@@ -924,7 +924,10 @@ pub const HELP: &[(&str, &[(&str, &str)])] = &[
                 "Ctrl+Up / Ctrl+Shift+Up",
                 "Open directory under cursor in a new tab (other panel)",
             ),
-            ("Ctrl+C / Ctrl+X / Ctrl+V", "Copy / cut / paste files"),
+            (
+                "Ctrl+C / Ctrl+X / Ctrl+V",
+                "Copy / cut / paste files (copy and paste work with other apps)",
+            ),
             (
                 "Ctrl+Enter / Ctrl+Shift+Enter",
                 "Copy name / full path to the command line",

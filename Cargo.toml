@@ -41,11 +41,16 @@ image = { version = "0.25", default-features = false, features = ["png", "jpeg",
 zip = { version = "9", default-features = false, features = ["deflate"] }
 trash = "5"
 open = "5"
+# Real file lists on the system clipboard (Ctrl+C), which GPUI's clipboard can't write:
+# NSURL on macOS, CF_HDROP on Windows, text/uri-list on X11 and Wayland.
+arboard = { version = "3.7", default-features = false }
 
 # Linux: GPUI's font lookup uses fontconfig; load it at run time, so building
 # needs no fontconfig development package (every desktop has libfontconfig.so.1).
 [target.'cfg(all(unix, not(any(target_os = "macos", target_os = "ios"))))'.dependencies]
 yeslogic-fontconfig-sys = { version = "6", features = ["dlopen"] }
+# Wayland clipboard for arboard (data-control protocol).
+arboard = { version = "3.7", default-features = false, features = ["wayland-data-control"] }
 
 # macOS: compile GPUI's Metal shaders when the app starts (a few milliseconds) instead of
 # in GPUI's build script, which would need Xcode's Metal toolchain (`xcrun metal`).

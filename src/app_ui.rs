@@ -6,7 +6,9 @@
 //! arrive through the input handler: into the focused text field (dialogs,
 //! inline rename) or `App::on_text` (command line, quick search).
 
-use crate::app::{Action, App, DragFiles, Popup, PopupKind, Press, FIELD_CMD, FIELD_RENAME, MENU_TITLE_BASE};
+use crate::app::{
+    Action, App, ColumnDrag, DragFiles, Popup, PopupKind, Press, FIELD_CMD, FIELD_RENAME, MENU_TITLE_BASE,
+};
 use crate::config::{self, Persisted, SortMode, ViewMode, WindowGeom};
 use crate::dialogs::{Dialog, InputDialog, InputKind};
 use crate::drives::{self, DriveKind};
@@ -115,25 +117,44 @@ fn install_native_menu(cx: &mut gpui::App) {
 /// Column x-offsets for the full view: [icon, name, ext, size, date, attr, end].
 struct Cols {
     x: [f32; 7],
+    widths: [f32; 5],
 }
 
 impl Cols {
-    fn new(left: f32, width: f32, ch: f32) -> Cols {
+    fn new(left: f32, width: f32, ch: f32, configured: [f32; 5]) -> Cols {
         let icon = 20.0;
         let attr = if width > 560.0 { ch * 10.5 } else { 0.0 };
         let date = if width > 400.0 { ch * 17.5 } else { 0.0 };
         let size = if width > 280.0 { ch * 12.0 } else { 0.0 };
         let ext = if width > 220.0 { ch * 6.0 } else { 0.0 };
         let name = (width - icon - ext - size - date - attr).max(40.0);
+        let automatic = [name, ext, size, date, attr];
+        let mut widths = std::array::from_fn(|i| {
+            if configured[i].is_finite() && configured[i] > 0.0 {
+                configured[i]
+            } else {
+                automatic[i]
+            }
+        });
+        if configured.iter().any(|w| w.is_finite() && *w > 0.0) {
+            let available = (width - icon).max(0.0);
+            let total: f32 = widths.iter().sum();
+            if total > available {
+                let scale = available / total;
+                widths.iter_mut().for_each(|w| *w *= scale);
+            } else {
+                widths[0] += available - total;
+            }
+        }
         let mut x = [0.0; 7];
         x[0] = left;
         x[1] = x[0] + icon;
-        x[2] = x[1] + name;
-        x[3] = x[2] + ext;
-        x[4] = x[3] + size;
-        x[5] = x[4] + date;
-        x[6] = x[5] + attr;
-        Cols { x }
+        x[2] = x[1] + widths[0];
+        x[3] = x[2] + widths[1];
+        x[4] = x[3] + widths[2];
+        x[5] = x[4] + widths[3];
+        x[6] = x[5] + widths[4];
+        Cols { x, widths }
     }
     fn range(&self, i: usize) -> (f32, f32) {
         (self.x[i], self.x[i + 1])
@@ -520,14 +541,26 @@ impl App {
     fn mouse_move(&mut self, ev: &MouseMoveEvent, _window: &mut Window, cx: &mut Context<Self>) {
         let held = ev.pressed_button == Some(MouseButton::Left);
         if !held {
-            if self.split_drag || self.sb_drag.is_some() || self.press.is_some() {
+            if self.split_drag || self.sb_drag.is_some() || self.press.is_some() || self.column_drag.is_some() {
                 self.split_drag = false;
                 self.sb_drag = None;
                 self.press = None;
+                self.column_drag = None;
             }
             return;
         }
-        if self.split_drag {
+        if let Some(drag) = &self.column_drag {
+            let minimums: [f32; 5] = [40.0, 24.0, 40.0, 60.0, 40.0];
+            let i = drag.divider;
+            let left_min = minimums[i].min(drag.widths[i]);
+            let right_min = minimums[i + 1].min(drag.widths[i + 1]);
+            let delta = (f32::from(ev.position.x) - drag.start_x)
+                .clamp(left_min - drag.widths[i], drag.widths[i + 1] - right_min);
+            let mut widths = drag.widths;
+            widths[i] += delta;
+            widths[i + 1] -= delta;
+            self.panels[drag.side].column_widths = widths;
+        } else if self.split_drag {
             let full = self.geo.borrow().panels;
             if wd::w(&full) > 0.0 {
                 self.split = ((f32::from(ev.position.x) - wd::x(&full)) / wd::w(&full)).clamp(0.15, 0.85);
@@ -570,6 +603,7 @@ impl App {
         self.split_drag = false;
         self.sb_drag = None;
         self.press = None;
+        self.column_drag = None;
         if let Some(d) = self.drag.take() {
             self.drag_pos = None;
             self.drop_files(d, ev.position, self.modifiers.shift || ev.modifiers.shift);
@@ -1219,10 +1253,30 @@ impl App {
                                 if !app.panel_mode() {
                                     return;
                                 }
-                                let hit = app.geo.borrow().colheads[side]
-                                    .iter()
-                                    .find(|(_, b)| b.contains(&ev.position))
-                                    .map(|(m, _)| *m);
+                                let (divider, widths, hit) = {
+                                    let geometry = app.geo.borrow();
+                                    (
+                                        geometry.coldivs[side]
+                                            .iter()
+                                            .find(|(_, b)| b.contains(&ev.position))
+                                            .map(|(i, _)| *i),
+                                        geometry.colwidths[side],
+                                        geometry.colheads[side]
+                                            .iter()
+                                            .find(|(_, b)| b.contains(&ev.position))
+                                            .map(|(m, _)| *m),
+                                    )
+                                };
+                                if let Some(divider) = divider {
+                                    app.column_drag = Some(ColumnDrag {
+                                        side,
+                                        divider,
+                                        start_x: f32::from(ev.position.x),
+                                        widths,
+                                    });
+                                    app.activate_side(side);
+                                    return;
+                                }
                                 app.activate_side(side);
                                 if let Some(m) = hit {
                                     app.panels[side].tab_mut().set_sort(m);
@@ -1531,7 +1585,7 @@ impl App {
         let ui = wd::ui_font();
         let ch = wd::char_width(window, &ui, fs, '0');
         wd::fill_rect(window, b, c.column_bg);
-        let cols = Cols::new(wd::x(&b), wd::w(&b) - 12.0, ch);
+        let cols = Cols::new(wd::x(&b), wd::w(&b) - 12.0, ch, self.panels[side].column_widths);
         let t = self.panels[side].tab();
         let heads = [
             ("Name", SortMode::Name, 1),
@@ -1541,6 +1595,7 @@ impl App {
             ("Attr", SortMode::Unsorted, 5),
         ];
         let mut hits = Vec::new();
+        let mut dividers = Vec::new();
         let (y, h) = (wd::y(&b), wd::h(&b));
         for (label, mode, ci) in heads {
             let (x0, x1) = cols.range(ci);
@@ -1567,11 +1622,17 @@ impl App {
                 }
             });
             wd::vline(window, x1 - 1.0, y, y + h, 1.0, c.border);
+            if ci < 5 && x1 - x0 >= 4.0 {
+                dividers.push((ci - 1, rect(x1 - 4.0, y, 8.0, h)));
+            }
             if ci != 5 {
                 hits.push((mode, r));
             }
         }
-        self.geo.borrow_mut().colheads[side] = hits;
+        let mut geo = self.geo.borrow_mut();
+        geo.colheads[side] = hits;
+        geo.coldivs[side] = dividers;
+        geo.colwidths[side] = cols.widths;
     }
 
     fn paint_list(&mut self, side: usize, list: Bounds<Pixels>, window: &mut Window, cx: &mut gpui::App) {
@@ -1587,7 +1648,7 @@ impl App {
         let drop_hover = self.drag.as_ref().map(|d| d.side != side).unwrap_or(false)
             && self.drag_pos.is_some_and(|p| list.contains(&p));
         let rename_idx = self.rename.as_ref().filter(|r| r.side == side).map(|r| r.index);
-        let cols = Cols::new(wd::x(&list), wd::w(&list) - 12.0, ch);
+        let cols = Cols::new(wd::x(&list), wd::w(&list) - 12.0, ch, self.panels[side].column_widths);
         let attr_font = wd::mono_font();
         let (lx, ly, lw, lh) = (wd::x(&list), wd::y(&list), wd::w(&list), wd::h(&list));
         wd::fill_rect(window, list, c.panel_bg);

@@ -169,6 +169,10 @@ pub struct Geometry {
     pub panels: Bounds<Pixels>,
     /// Column header cells of each panel: (sort mode, bounds).
     pub colheads: [Vec<(SortMode, Bounds<Pixels>)>; 2],
+    /// Full-view column dividers: (left column index, bounds).
+    pub coldivs: [Vec<(usize, Bounds<Pixels>)>; 2],
+    /// Displayed file-column widths from the last paint, by panel.
+    pub colwidths: [[f32; 5]; 2],
     /// Scrollbar tracks of the file lists.
     pub scrollbars: [Option<Bounds<Pixels>>; 2],
 }
@@ -216,6 +220,13 @@ pub struct Press {
     pub pos: Point<Pixels>,
 }
 
+pub struct ColumnDrag {
+    pub side: usize,
+    pub divider: usize,
+    pub start_x: f32,
+    pub widths: [f32; 5],
+}
+
 pub struct App {
     pub(crate) panels: [Panel; 2],
     pub(crate) active: usize,
@@ -246,6 +257,8 @@ pub struct App {
     pub(crate) drag_pos: Option<Point<Pixels>>,
     /// Mouse button held on a file list row (a drag starts when it moves).
     pub(crate) press: Option<Press>,
+    /// A file-list column divider is being dragged.
+    pub(crate) column_drag: Option<ColumnDrag>,
     /// Splitter between the panels is being dragged.
     pub(crate) split_drag: bool,
     /// A file list's scrollbar is being dragged (its side).
@@ -350,6 +363,7 @@ impl App {
             drag: None,
             drag_pos: None,
             press: None,
+            column_drag: None,
             split_drag: false,
             sb_drag: None,
             pending_action: None,

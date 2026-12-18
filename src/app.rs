@@ -18,7 +18,7 @@ use crate::theme::{self, Colors};
 use crate::util;
 use crate::viewer::Viewer;
 use crate::widgets::PopupItem;
-use gpui::{Bounds, ClipboardItem, FocusHandle, Pixels, Point};
+use gpui::{Bounds, ClipboardItem, FileDragPaths, FocusHandle, Pixels, Point};
 use serde::{Deserialize, Serialize};
 use std::cell::RefCell;
 use std::collections::HashMap;
@@ -139,9 +139,18 @@ pub struct InlineRename {
     pub orig: String,
 }
 
+#[derive(Clone, Debug, PartialEq)]
 pub struct DragFiles {
     pub side: usize,
     pub paths: Vec<PathBuf>,
+    pub directories: Vec<bool>,
+}
+
+impl DragFiles {
+    pub(crate) fn file_drag_paths(&self) -> Option<FileDragPaths> {
+        (!self.paths.is_empty())
+            .then(|| FileDragPaths::new(self.paths.iter().cloned().zip(self.directories.iter().copied())))
+    }
 }
 
 /// Background directory size calculation (Space, Ctrl+L, Alt+Shift+Enter).
@@ -213,13 +222,6 @@ pub enum PopupPick {
     Case(crate::multirename::CaseMode),
 }
 
-/// A press on a file list row that may turn into a drag.
-pub struct Press {
-    pub side: usize,
-    pub row: usize,
-    pub pos: Point<Pixels>,
-}
-
 pub struct ColumnDrag {
     pub side: usize,
     pub divider: usize,
@@ -255,8 +257,6 @@ pub struct App {
     pub(crate) drag: Option<DragFiles>,
     /// Where the mouse is while files are dragged.
     pub(crate) drag_pos: Option<Point<Pixels>>,
-    /// Mouse button held on a file list row (a drag starts when it moves).
-    pub(crate) press: Option<Press>,
     /// A file-list column divider is being dragged.
     pub(crate) column_drag: Option<ColumnDrag>,
     /// Splitter between the panels is being dragged.
@@ -362,7 +362,6 @@ impl App {
             status: None,
             drag: None,
             drag_pos: None,
-            press: None,
             column_drag: None,
             split_drag: false,
             sb_drag: None,

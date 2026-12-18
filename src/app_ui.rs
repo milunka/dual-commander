@@ -6,9 +6,7 @@
 //! arrive through the input handler: into the focused text field (dialogs,
 //! inline rename) or `App::on_text` (command line, quick search).
 
-use crate::app::{
-    Action, App, ColumnDrag, DragFiles, Popup, PopupKind, Press, FIELD_CMD, FIELD_RENAME, MENU_TITLE_BASE,
-};
+use crate::app::{Action, App, ColumnDrag, DragFiles, Popup, PopupKind, FIELD_CMD, FIELD_RENAME, MENU_TITLE_BASE};
 use crate::config::{self, Persisted, SortMode, ViewMode, WindowGeom};
 use crate::dialogs::{Dialog, InputDialog, InputKind};
 use crate::drives::{self, DriveKind};
@@ -24,10 +22,10 @@ use crate::viewer::Viewer;
 use crate::widgets::{self as wd, bounds as rect, FieldLook};
 use gpui::prelude::*;
 use gpui::{
-    anchored, canvas, deferred, div, point, px, size, AnyElement, Bounds, Context, ElementInputHandler,
-    EntityInputHandler, ExternalPaths, FocusHandle, Focusable, KeyDownEvent, ModifiersChangedEvent, MouseButton,
-    MouseDownEvent, MouseMoveEvent, MouseUpEvent, Pixels, Point, ScrollEvent, UTF16Selection, Window, WindowBounds,
-    WindowOptions,
+    anchored, canvas, deferred, div, point, px, size, AnyElement, Bounds, Context, DragMoveEvent, ElementInputHandler,
+    EntityInputHandler, ExternalDragPayload, ExternalPaths, FocusHandle, Focusable, KeyDownEvent,
+    ModifiersChangedEvent, MouseButton, MouseDownEvent, MouseMoveEvent, MouseUpEvent, Pixels, Point, ScrollEvent,
+    UTF16Selection, Window, WindowBounds, WindowOptions,
 };
 use std::ops::Range;
 use std::path::PathBuf;
@@ -477,11 +475,6 @@ impl App {
             t.select_range(c0, i, true);
         }
         t.cursor = i;
-        self.press = Some(Press {
-            side,
-            row: i,
-            pos: ev.position,
-        });
     }
 
     /// Run an action that needs no clipboard / quit (mouse double-click: Enter).
@@ -541,12 +534,13 @@ impl App {
     fn mouse_move(&mut self, ev: &MouseMoveEvent, _window: &mut Window, cx: &mut Context<Self>) {
         let held = ev.pressed_button == Some(MouseButton::Left);
         if !held {
-            if self.split_drag || self.sb_drag.is_some() || self.press.is_some() || self.column_drag.is_some() {
+            if self.split_drag || self.sb_drag.is_some() || self.column_drag.is_some() {
                 self.split_drag = false;
                 self.sb_drag = None;
-                self.press = None;
                 self.column_drag = None;
             }
+            self.drag = None;
+            self.drag_pos = None;
             return;
         }
         if let Some(drag) = &self.column_drag {
@@ -567,47 +561,49 @@ impl App {
             }
         } else if let Some(side) = self.sb_drag {
             self.scrollbar_to(side, ev.position);
-        } else if let Some(p) = &self.press {
-            let moved = (f32::from(ev.position.x - p.pos.x)).abs() + (f32::from(ev.position.y - p.pos.y)).abs();
-            if self.drag.is_none() && moved > 6.0 {
-                self.start_drag(p.side, p.row);
-            }
-            if self.drag.is_some() {
-                self.drag_pos = Some(ev.position);
-            }
         } else {
             return;
         }
         cx.notify();
     }
 
-    fn start_drag(&mut self, side: usize, row: usize) {
+    pub(crate) fn drag_files(&self, side: usize, row: usize) -> DragFiles {
         let t = self.panels[side].tab();
-        let Some(e) = t.entries.get(row) else { return };
+        let Some(e) = t.entries.get(row) else {
+            return DragFiles {
+                side,
+                paths: Vec::new(),
+                directories: Vec::new(),
+            };
+        };
         if e.is_up || e.inner.is_some() {
-            return;
+            return DragFiles {
+                side,
+                paths: Vec::new(),
+                directories: Vec::new(),
+            };
         }
-        let paths: Vec<PathBuf> = if e.selected {
+        let entries: Vec<&Entry> = if e.selected {
             t.entries
                 .iter()
-                .filter(|x| x.selected)
-                .map(|x| x.path.clone())
+                .filter(|x| x.selected && !x.is_up && x.inner.is_none())
                 .collect()
         } else {
-            vec![e.path.clone()]
+            vec![e]
         };
-        self.drag = Some(DragFiles { side, paths });
+        DragFiles {
+            side,
+            paths: entries.iter().map(|e| e.path.clone()).collect(),
+            directories: entries.iter().map(|e| e.is_dir).collect(),
+        }
     }
 
-    fn mouse_up(&mut self, ev: &MouseUpEvent, window: &mut Window, cx: &mut Context<Self>) {
+    fn mouse_up(&mut self, _ev: &MouseUpEvent, window: &mut Window, cx: &mut Context<Self>) {
         self.split_drag = false;
         self.sb_drag = None;
-        self.press = None;
         self.column_drag = None;
-        if let Some(d) = self.drag.take() {
-            self.drag_pos = None;
-            self.drop_files(d, ev.position, self.modifiers.shift || ev.modifiers.shift);
-        }
+        self.drag = None;
+        self.drag_pos = None;
         self.after_event(window, cx);
     }
 
@@ -645,15 +641,24 @@ impl App {
 
     /// Files dropped onto the window from another application.
     pub(crate) fn dropped_files(&mut self, files: Vec<PathBuf>, pos: Point<Pixels>) {
+        let side = (0..2)
+            .find(|s| self.list_rects[*s].contains(&pos))
+            .unwrap_or(self.active);
+        self.dropped_files_on_side(files, pos, side);
+    }
+
+    fn dropped_files_on_side(&mut self, files: Vec<PathBuf>, pos: Point<Pixels>, side: usize) {
         let files: Vec<PathBuf> = files.into_iter().filter(|p| !p.as_os_str().is_empty()).collect();
         if files.is_empty() || !self.panel_mode() {
             return;
         }
-        let side = (0..2)
-            .find(|s| self.list_rects[*s].contains(&pos))
-            .unwrap_or(self.active);
-        let Some(dest) = self.panels[side].tab().loc.as_fs().map(|p| p.to_path_buf()) else {
+        let t = self.panels[side].tab();
+        let Some(base) = t.loc.as_fs().map(|p| p.to_path_buf()) else {
             return;
+        };
+        let dest = match self.hit_test(side, pos).and_then(|i| t.entries.get(i)) {
+            Some(e) if e.is_dir && !e.is_up => e.path.clone(),
+            _ => base,
         };
         self.active = side;
         let mut s = dest.to_string_lossy().into_owned();
@@ -1299,6 +1304,7 @@ impl App {
 
         // --- file list
         let entity = cx.entity();
+        let drag = self.drag_files(side, self.panels[side].tab().cursor);
         col = col.child(
             div()
                 .id(("list", side))
@@ -1315,6 +1321,30 @@ impl App {
                     MouseButton::Right,
                     App::on_mouse(move |app, ev: &MouseDownEvent, _, _| app.list_right_down(side, ev), cx),
                 )
+                .on_drag(drag, move |drag, _, _, cx| {
+                    let paths = drag.paths.clone().into();
+                    cx.new(|_| ExternalPaths(paths))
+                })
+                .external_drag_payload::<DragFiles>(|drag, _, _| drag.file_drag_paths().map(ExternalDragPayload::Files))
+                .on_drag_move::<DragFiles>(cx.listener(|app, event: &DragMoveEvent<DragFiles>, _, cx| {
+                    let drag = event.drag(cx).clone();
+                    if !drag.paths.is_empty() {
+                        app.drag = Some(drag);
+                        app.drag_pos = Some(event.event.position);
+                        cx.notify();
+                    }
+                }))
+                .on_drop::<DragFiles>(cx.listener(move |app, drag: &DragFiles, window, cx| {
+                    let is_move = app.modifiers.shift;
+                    app.drag = None;
+                    app.drag_pos = None;
+                    app.drop_files(drag.clone(), window.mouse_position(), is_move);
+                    app.after_event(window, cx);
+                }))
+                .on_drop::<ExternalPaths>(cx.listener(move |app, paths: &ExternalPaths, window, cx| {
+                    app.dropped_files_on_side(paths.paths().to_vec(), window.mouse_position(), side);
+                    app.after_event(window, cx);
+                }))
                 .on_scroll(cx.listener(move |app, ev: &ScrollEvent, _, cx| {
                     app.list_wheel(side, ev);
                     cx.notify();

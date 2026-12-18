@@ -1614,6 +1614,27 @@ fn dragging_files_to_the_other_panel_asks_to_copy() {
 }
 
 #[test]
+fn file_drag_payload_contains_selected_files_and_directory_flags() {
+    let mut h = harness();
+    h.update(|app, _| {
+        let tab = app.panels[0].tab_mut();
+        tab.entries[1].selected = true;
+        tab.entries[2].selected = true;
+    });
+    let drag = h.app().drag_files(0, 1);
+    assert_eq!(
+        drag.paths,
+        [h.left.join("docs"), h.left.join("alpha.txt")],
+        "all selected files are offered to the native drag destination"
+    );
+    assert_eq!(drag.directories, [true, false]);
+    assert_eq!(
+        drag.file_drag_paths().unwrap().entries(),
+        [(h.left.join("docs"), true), (h.left.join("alpha.txt"), false)]
+    );
+}
+
+#[test]
 fn file_list_column_dividers_resize_and_persist_independently() {
     let mut h = harness();
     let left_sum = h.app().geo.borrow().colwidths[0].iter().sum::<f32>();
@@ -1673,6 +1694,23 @@ fn dropped_files_from_other_apps_open_the_copy_dialog() {
         "a drop opens the copy dialog"
     );
     assert_eq!(h.app().active, 1, "into the panel the files were dropped on");
+}
+
+#[test]
+fn dropped_files_target_a_directory_row() {
+    let mut h = harness();
+    let dest = h.right.join("dest");
+    fs::create_dir(&dest).unwrap();
+    h.press(Key::Tab, NONE);
+    h.press(Key::R, CTRL);
+    assert_eq!(h.names(1), ["..", "dest"]);
+    let outside = h._tmp.path().join("outside.txt");
+    fs::write(&outside, "x").unwrap();
+    let p = h.row_pos(1, 1);
+    h.update(|app, _| app.dropped_files(vec![outside], p));
+    let mut expected = dest.to_string_lossy().into_owned();
+    expected.push(std::path::MAIN_SEPARATOR);
+    assert_eq!(h.input().value.text, expected);
 }
 
 #[test]

@@ -445,6 +445,25 @@ pub fn small_button(id: impl Into<ElementId>, label: impl Into<SharedString>, c:
         .child(label.into())
 }
 
+/// A panel tab, with only the active tab merging into the content below.
+pub fn tab(id: impl Into<ElementId>, label: impl Into<SharedString>, c: &Colors, active: bool) -> Stateful<Div> {
+    let hover = c.widget_hover;
+    div()
+        .id(id)
+        .flex()
+        .items_center()
+        .px(px(7.0))
+        .py(px(2.0))
+        .rounded_t(px(4.0))
+        .border_1()
+        .border_color(c.widget_border)
+        .when(active, |d| d.bg(c.panel_bg).text_color(c.text).border_b_0())
+        .when(!active, |d| d.bg(c.widget_bg))
+        .cursor_pointer()
+        .hover(move |d| if active { d } else { d.bg(hover) })
+        .child(label.into())
+}
+
 pub fn checkbox(
     id: impl Into<ElementId>,
     label: impl Into<SharedString>,

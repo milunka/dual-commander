@@ -1769,6 +1769,51 @@ fn client_side_decorations_add_a_title_bar_and_a_resize_border() {
 }
 
 #[test]
+fn application_title_includes_version_and_username() {
+    assert_eq!(
+        crate::app_ui::application_title_for(Some("milunka")),
+        format!("Dual Commander {} - milunka", env!("CARGO_PKG_VERSION"))
+    );
+    assert_eq!(
+        crate::app_ui::application_title_for(None),
+        format!("Dual Commander {} - unknown", env!("CARGO_PKG_VERSION"))
+    );
+}
+
+#[test]
+fn panel_tabs_are_drawn_as_connected_controls() {
+    let mut h = harness();
+    h.press(Key::T, CTRL);
+
+    let first = h.cx.debug_bounds("panel-tab-0-0").expect("first tab is drawn");
+    let second = h.cx.debug_bounds("panel-tab-0-1").expect("second tab is drawn");
+    assert!(
+        (f32::from(first.origin.x + first.size.width) - f32::from(second.origin.x)).abs() < 1.0,
+        "tabs touch instead of being separated like buttons"
+    );
+}
+
+#[test]
+fn macos_function_keys_are_compact_and_sit_inside_window_corners() {
+    let mac = crate::app_ui::fkey_style(true);
+    let desktop = crate::app_ui::fkey_style(false);
+    assert!(mac.button_x < desktop.button_x);
+    assert!(mac.button_y < desktop.button_y);
+    assert!(mac.gap < desktop.gap);
+    assert!(mac.outer_x > desktop.outer_x);
+
+    let h = harness();
+    let bar = h.cx.debug_bounds("fkey-bar").expect("function-key bar is drawn");
+    for i in 0..7 {
+        let button =
+            h.cx.debug_bounds(&format!("fkey-{i}"))
+                .unwrap_or_else(|| panic!("function key {i} is drawn"));
+        assert!(button.origin.x >= bar.origin.x);
+        assert!(button.origin.x + button.size.width <= bar.origin.x + bar.size.width);
+    }
+}
+
+#[test]
 fn the_lister_draws_its_own_title_bar_when_needed() {
     let mut h = harness();
     h.goto("alpha.txt");

@@ -36,6 +36,48 @@ use std::time::Duration;
 /// Double-click: two clicks on the same row within this many seconds.
 const DOUBLE_CLICK: f64 = 0.4;
 
+pub(crate) fn application_title_for(username: Option<&str>) -> String {
+    let username = username
+        .map(str::trim)
+        .filter(|name| !name.is_empty())
+        .unwrap_or("unknown");
+    format!("Dual Commander {} - {username}", env!("CARGO_PKG_VERSION"))
+}
+
+fn application_title() -> String {
+    let username = std::env::var("USER").or_else(|_| std::env::var("USERNAME")).ok();
+    application_title_for(username.as_deref())
+}
+
+#[derive(Clone, Copy)]
+pub(crate) struct FKeyStyle {
+    pub(crate) gap: f32,
+    pub(crate) outer_x: f32,
+    pub(crate) outer_y: f32,
+    pub(crate) button_x: f32,
+    pub(crate) button_y: f32,
+}
+
+pub(crate) fn fkey_style(macos: bool) -> FKeyStyle {
+    if macos {
+        FKeyStyle {
+            gap: 2.0,
+            outer_x: 12.0,
+            outer_y: 2.0,
+            button_x: 4.0,
+            button_y: 1.0,
+        }
+    } else {
+        FKeyStyle {
+            gap: 4.0,
+            outer_x: 4.0,
+            outer_y: 3.0,
+            button_x: 10.0,
+            button_y: 3.0,
+        }
+    }
+}
+
 /// Start the application: open the main window and run until it closes.
 pub fn run() {
     let st = config::load();
@@ -71,7 +113,7 @@ fn main_window_options(geom: Option<WindowGeom>, cx: &mut gpui::App) -> WindowOp
             WindowBounds::Windowed(bounds)
         }),
         titlebar: Some(gpui::TitlebarOptions {
-            title: Some("Dual Commander".into()),
+            title: Some(application_title().into()),
             ..Default::default()
         }),
         app_id: Some("dual-commander".into()),
@@ -776,7 +818,7 @@ impl App {
                     )
             }))
             .when(csd, |d| {
-                d.child(wd::title_drag_area("Dual Commander", &c, self.title_moving.clone()))
+                d.child(wd::title_drag_area(application_title(), &c, self.title_moving.clone()))
                     .child(wd::window_buttons(true, window, &c, cx, quit))
             })
             .into_any_element()
@@ -784,6 +826,7 @@ impl App {
 
     fn fkey_bar(&self, cx: &mut Context<Self>) -> AnyElement {
         let c = self.colors;
+        let style = fkey_style(cfg!(target_os = "macos"));
         let keys: [(&str, &str, Action); 7] = [
             ("F3", "View", Action::View),
             ("F4", "Edit", Action::Edit),
@@ -794,14 +837,22 @@ impl App {
             ("Alt+F4", "Exit", Action::Quit),
         ];
         div()
+            .id("fkey-bar")
+            .debug_selector(|| "fkey-bar".into())
             .flex()
             .flex_row()
-            .gap(px(4.0))
-            .px(px(4.0))
-            .py(px(3.0))
+            .gap(px(style.gap))
+            .px(px(style.outer_x))
+            .py(px(style.outer_y))
+            .overflow_hidden()
             .children(keys.into_iter().enumerate().map(|(i, (k, label, a))| {
                 wd::button(("fkey", i), format!("{k} {label}"), &c, true)
                     .flex_1()
+                    .min_w(px(0.0))
+                    .px(px(style.button_x))
+                    .py(px(style.button_y))
+                    .truncate()
+                    .debug_selector(move || format!("fkey-{i}").into())
                     .on_click(cx.listener(move |app, _, window, cx| {
                         if app.panel_mode() {
                             app.action(cx, a);
@@ -1088,7 +1139,8 @@ impl App {
                     title = format!("{}…", title.chars().take(19).collect::<String>());
                 }
                 let on = i == self.panels[side].active;
-                wd::small_button(("tab", side * 1000 + i), title, &c, on)
+                wd::tab(("tab", side * 1000 + i), title, &c, on)
+                    .debug_selector(move || format!("panel-tab-{side}-{i}").into())
                     .tooltip(wd::tip(t.loc.display(), &c))
                     .on_mouse_down(
                         MouseButton::Left,
@@ -1112,8 +1164,13 @@ impl App {
                 div()
                     .flex()
                     .flex_row()
+                    .items_end()
                     .flex_wrap()
-                    .gap(px(2.0))
+                    .gap(px(0.0))
+                    .px(px(2.0))
+                    .pt(px(2.0))
+                    .border_b_1()
+                    .border_color(c.border)
                     .text_size(px(small))
                     .children(tabs),
             );

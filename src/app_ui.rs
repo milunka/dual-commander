@@ -1246,6 +1246,7 @@ impl App {
         // --- column headers (full view)
         if self.panels[side].tab().view == ViewMode::Full {
             let entity = cx.entity();
+            let prepaint_entity = entity.clone();
             col = col.child(
                 div()
                     .id(("colheads", side))
@@ -1261,10 +1262,9 @@ impl App {
                                 let (divider, widths, hit) = {
                                     let geometry = app.geo.borrow();
                                     (
-                                        geometry.coldivs[side]
-                                            .iter()
-                                            .find(|(_, b)| b.contains(&ev.position))
-                                            .map(|(i, _)| *i),
+                                        app.column_divider_at(ev.position)
+                                            .filter(|(s, _)| *s == side)
+                                            .map(|(_, i)| i),
                                         geometry.colwidths[side],
                                         geometry.colheads[side]
                                             .iter()
@@ -1292,8 +1292,18 @@ impl App {
                     )
                     .child(
                         canvas(
-                            |_, _, _| (),
-                            move |b, _, window, cx| {
+                            move |b, window, cx| {
+                                prepaint_entity.update(cx, |app, _| {
+                                    app.column_dividers(side, b, window)
+                                        .into_iter()
+                                        .map(|r| window.insert_hitbox(r, gpui::HitboxBehavior::Normal))
+                                        .collect::<Vec<_>>()
+                                })
+                            },
+                            move |b, hitboxes, window, cx| {
+                                for hitbox in hitboxes {
+                                    window.set_cursor_style(gpui::CursorStyle::ResizeColumn, &hitbox);
+                                }
                                 entity.update(cx, |app, cx| app.paint_colheads(side, b, window, cx))
                             },
                         )
@@ -1613,9 +1623,8 @@ impl App {
         let c = self.colors;
         let fs = self.settings.font_size;
         let ui = wd::ui_font();
-        let ch = wd::char_width(window, &ui, fs, '0');
         wd::fill_rect(window, b, c.column_bg);
-        let cols = Cols::new(wd::x(&b), wd::w(&b) - 12.0, ch, self.panels[side].column_widths);
+        let cols = self.column_layout(side, b, window);
         let t = self.panels[side].tab();
         let heads = [
             ("Name", SortMode::Name, 1),
@@ -1663,6 +1672,38 @@ impl App {
         geo.colheads[side] = hits;
         geo.coldivs[side] = dividers;
         geo.colwidths[side] = cols.widths;
+    }
+
+    fn column_layout(&self, side: usize, b: Bounds<Pixels>, window: &Window) -> Cols {
+        let ch = wd::char_width(window, &wd::ui_font(), self.settings.font_size, '0');
+        Cols::new(wd::x(&b), wd::w(&b) - 12.0, ch, self.panels[side].column_widths)
+    }
+
+    fn column_dividers(&self, side: usize, b: Bounds<Pixels>, window: &Window) -> Vec<Bounds<Pixels>> {
+        let cols = self.column_layout(side, b, window);
+        (1..5)
+            .filter_map(|ci| {
+                let (x0, x1) = cols.range(ci);
+                (x1 - x0 >= 4.0).then(|| rect(x1 - 4.0, wd::y(&b), 8.0, wd::h(&b)))
+            })
+            .collect()
+    }
+
+    pub(crate) fn column_divider_at(&self, p: Point<Pixels>) -> Option<(usize, usize)> {
+        if !self.panel_mode() {
+            return None;
+        }
+        self.geo
+            .borrow()
+            .coldivs
+            .iter()
+            .enumerate()
+            .find_map(|(side, dividers)| {
+                dividers
+                    .iter()
+                    .find(|(_, bounds)| bounds.contains(&p))
+                    .map(|(divider, _)| (side, *divider))
+            })
     }
 
     fn paint_list(&mut self, side: usize, list: Bounds<Pixels>, window: &mut Window, cx: &mut gpui::App) {

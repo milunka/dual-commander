@@ -33,12 +33,7 @@ const APP_NAME: &str = "Dual Commander";
 /// The menu bar: the application menu, then the main menus.
 pub fn build(menus: Vec<Menu>) -> Vec<gpui::Menu> {
     let app_menu = gpui::Menu::new(APP_NAME).items([
-        gpui::MenuItem::action(
-            format!("About {APP_NAME}"),
-            MenuCommand {
-                action: Action::About,
-            },
-        ),
+        gpui::MenuItem::action(format!("About {APP_NAME}"), MenuCommand { action: Action::About }),
         gpui::MenuItem::separator(),
         gpui::MenuItem::os_submenu("Services", gpui::SystemMenuType::Services),
         gpui::MenuItem::separator(),
@@ -105,9 +100,7 @@ mod tests {
 
     #[test]
     fn menu_command_round_trips_as_json() {
-        let cmd = MenuCommand {
-            action: Action::Mkdir,
-        };
+        let cmd = MenuCommand { action: Action::Mkdir };
         let json = serde_json::to_string(&cmd).unwrap();
         assert_eq!(json, "{\"action\":\"Mkdir\"}");
         let back: MenuCommand = serde_json::from_str(&json).unwrap();

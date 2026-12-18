@@ -1526,16 +1526,24 @@ fn file_list_column_dividers_resize_and_persist_independently() {
         assert!((after[i] - (before[i] + delta)).abs() < 0.1);
         assert!((after[i + 1] - (before[i + 1] - delta)).abs() < 0.1);
     }
+    let left_after = h.app().panels[0].column_widths;
+    let right_divider = h.app().geo.borrow().coldivs[1][0].1.center();
+    let target = point(right_divider.x - px(8.0), right_divider.y);
+    h.mouse_down(right_divider, MouseButton::Left);
+    h.cx.simulate_mouse_move(target, Some(MouseButton::Left), mods);
+    h.frame();
+    h.cx.simulate_mouse_up(target, MouseButton::Left, mods);
+    h.frame();
+    assert_eq!(h.app().panels[0].column_widths, left_after);
+    assert!((h.app().panels[1].column_widths[0] - (right_before[0] - 8.0)).abs() < 0.1);
+    assert!((h.app().panels[1].column_widths[1] - (right_before[1] + 8.0)).abs() < 0.1);
 
     let widths = h.app().persisted();
-    assert_eq!(widths.right.column_widths, [0.0; 5]);
     assert!((widths.left.column_widths.iter().sum::<f32>() - left_sum).abs() < 0.1);
 
     let restored = App::with_state(widths.clone(), &[], Notifier::noop());
     assert_eq!(restored.panels[0].column_widths, widths.left.column_widths);
     assert_eq!(restored.panels[1].column_widths, widths.right.column_widths);
-    assert_eq!(right_before, h.app().geo.borrow().colwidths[1]);
-
     let ext_header = h.app().geo.borrow().colheads[0][1].1.center();
     h.click(ext_header);
     assert_eq!(h.app().panels[0].tab().sort, SortMode::Ext);

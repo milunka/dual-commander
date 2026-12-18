@@ -6,7 +6,9 @@
 //! arrive through the input handler: into the focused text field (dialogs,
 //! inline rename) or `App::on_text` (command line, quick search).
 
-use crate::app::{Action, App, DragFiles, Popup, PopupKind, Press, FIELD_CMD, FIELD_RENAME, MENU_TITLE_BASE};
+use crate::app::{
+    Action, App, ColumnDrag, DragFiles, Popup, PopupKind, Press, FIELD_CMD, FIELD_RENAME, MENU_TITLE_BASE,
+};
 use crate::config::{self, Persisted, SortMode, ViewMode, WindowGeom};
 use crate::dialogs::{Dialog, InputDialog, InputKind};
 use crate::drives::{self, DriveKind};
@@ -549,8 +551,10 @@ impl App {
         if let Some(drag) = &self.column_drag {
             let minimums = [40.0, 24.0, 40.0, 60.0, 40.0];
             let i = drag.divider;
+            let left_min = minimums[i].min(drag.widths[i]);
+            let right_min = minimums[i + 1].min(drag.widths[i + 1]);
             let delta = (f32::from(ev.position.x) - drag.start_x)
-                .clamp(minimums[i] - drag.widths[i], drag.widths[i + 1] - minimums[i + 1]);
+                .clamp(left_min - drag.widths[i], drag.widths[i + 1] - right_min);
             let mut widths = drag.widths;
             widths[i] += delta;
             widths[i + 1] -= delta;
@@ -1248,25 +1252,30 @@ impl App {
                                 if !app.panel_mode() {
                                     return;
                                 }
-                                let geometry = app.geo.borrow();
-                                let divider = geometry.coldivs[side]
-                                    .iter()
-                                    .find(|(_, b)| b.contains(&ev.position))
-                                    .map(|(i, _)| *i);
+                                let (divider, widths, hit) = {
+                                    let geometry = app.geo.borrow();
+                                    (
+                                        geometry.coldivs[side]
+                                            .iter()
+                                            .find(|(_, b)| b.contains(&ev.position))
+                                            .map(|(i, _)| *i),
+                                        geometry.colwidths[side],
+                                        geometry.colheads[side]
+                                            .iter()
+                                            .find(|(_, b)| b.contains(&ev.position))
+                                            .map(|(m, _)| *m),
+                                    )
+                                };
                                 if let Some(divider) = divider {
                                     app.column_drag = Some(ColumnDrag {
                                         side,
                                         divider,
                                         start_x: f32::from(ev.position.x),
-                                        widths: geometry.colwidths[side],
+                                        widths,
                                     });
                                     app.activate_side(side);
                                     return;
                                 }
-                                let hit = geometry.colheads[side]
-                                    .iter()
-                                    .find(|(_, b)| b.contains(&ev.position))
-                                    .map(|(m, _)| *m);
                                 app.activate_side(side);
                                 if let Some(m) = hit {
                                     app.panels[side].tab_mut().set_sort(m);
@@ -1575,12 +1584,7 @@ impl App {
         let ui = wd::ui_font();
         let ch = wd::char_width(window, &ui, fs, '0');
         wd::fill_rect(window, b, c.column_bg);
-        let cols = Cols::new(
-            wd::x(&b),
-            wd::w(&b) - 12.0,
-            ch,
-            self.panels[side].column_widths,
-        );
+        let cols = Cols::new(wd::x(&b), wd::w(&b) - 12.0, ch, self.panels[side].column_widths);
         let t = self.panels[side].tab();
         let heads = [
             ("Name", SortMode::Name, 1),
@@ -1643,12 +1647,7 @@ impl App {
         let drop_hover = self.drag.as_ref().map(|d| d.side != side).unwrap_or(false)
             && self.drag_pos.is_some_and(|p| list.contains(&p));
         let rename_idx = self.rename.as_ref().filter(|r| r.side == side).map(|r| r.index);
-        let cols = Cols::new(
-            wd::x(&list),
-            wd::w(&list) - 12.0,
-            ch,
-            self.panels[side].column_widths,
-        );
+        let cols = Cols::new(wd::x(&list), wd::w(&list) - 12.0, ch, self.panels[side].column_widths);
         let attr_font = wd::mono_font();
         let (lx, ly, lw, lh) = (wd::x(&list), wd::y(&list), wd::w(&list), wd::h(&list));
         wd::fill_rect(window, list, c.panel_bg);

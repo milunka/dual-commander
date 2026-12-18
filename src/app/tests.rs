@@ -1507,6 +1507,41 @@ fn dragging_files_to_the_other_panel_asks_to_copy() {
 }
 
 #[test]
+fn file_list_column_dividers_resize_and_persist_independently() {
+    let mut h = harness();
+    let left_sum = h.app().geo.borrow().colwidths[0].iter().sum::<f32>();
+    let right_before = h.app().geo.borrow().colwidths[1];
+    let mods = gpui::Modifiers::default();
+    for i in 0..4 {
+        let divider = h.app().geo.borrow().coldivs[0][i].1.center();
+        let before = h.app().geo.borrow().colwidths[0];
+        let delta = 8.0;
+        let target = point(divider.x + px(delta), divider.y);
+        h.mouse_down(divider, MouseButton::Left);
+        h.cx.simulate_mouse_move(target, Some(MouseButton::Left), mods);
+        h.frame();
+        h.cx.simulate_mouse_up(target, MouseButton::Left, mods);
+        h.frame();
+        let after = h.app().panels[0].column_widths;
+        assert!((after[i] - (before[i] + delta)).abs() < 0.1);
+        assert!((after[i + 1] - (before[i + 1] - delta)).abs() < 0.1);
+    }
+
+    let widths = h.app().persisted();
+    assert_eq!(widths.right.column_widths, [0.0; 5]);
+    assert!((widths.left.column_widths.iter().sum::<f32>() - left_sum).abs() < 0.1);
+
+    let restored = App::with_state(widths.clone(), &[], Notifier::noop());
+    assert_eq!(restored.panels[0].column_widths, widths.left.column_widths);
+    assert_eq!(restored.panels[1].column_widths, widths.right.column_widths);
+    assert_eq!(right_before, h.app().geo.borrow().colwidths[1]);
+
+    let ext_header = h.app().geo.borrow().colheads[0][1].1.center();
+    h.click(ext_header);
+    assert_eq!(h.app().panels[0].tab().sort, SortMode::Ext);
+}
+
+#[test]
 fn dropped_files_from_other_apps_open_the_copy_dialog() {
     let mut h = harness();
     let f = h._tmp.path().join("outside.txt");

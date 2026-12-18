@@ -233,6 +233,7 @@ mod tests {
         assert_eq!(st.settings.font_size, 16.0);
         assert_eq!(st.left.tabs[0].sort, SortMode::Size);
         assert_eq!(st.left.tabs[0].view, ViewMode::Brief);
+        assert_eq!(st.left.column_widths, [0.0; 5]);
         assert_eq!(st.hotlist, [PathBuf::from("/etc")]);
         assert_eq!(st.last_select_mask, "*.rs");
         // Once state.json exists, it wins over the old file.

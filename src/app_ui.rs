@@ -549,7 +549,7 @@ impl App {
             return;
         }
         if let Some(drag) = &self.column_drag {
-            let minimums = [40.0, 24.0, 40.0, 60.0, 40.0];
+            let minimums: [f32; 5] = [40.0, 24.0, 40.0, 60.0, 40.0];
             let i = drag.divider;
             let left_min = minimums[i].min(drag.widths[i]);
             let right_min = minimums[i + 1].min(drag.widths[i + 1]);

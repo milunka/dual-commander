@@ -17,10 +17,19 @@
 
 use crate::app::Action;
 use crate::menu::{Menu, MenuItem};
+use serde::{Deserialize, Serialize};
 
 /// A click on a main menu item.
-#[derive(Clone, PartialEq, Debug, gpui::Action)]
-#[action(namespace = dual_commander, no_json)]
+#[derive(
+    Clone,
+    PartialEq,
+    Debug,
+    Serialize,
+    Deserialize,
+    gpui::private::schemars::JsonSchema,
+    gpui::Action
+)]
+#[action(namespace = dual_commander)]
 pub struct MenuCommand(pub Action);
 
 gpui::actions!(dual_commander, [HideApp, HideOthers, ShowAll, QuitApp]);
@@ -93,5 +102,13 @@ mod tests {
         let names: Vec<String> = bar.iter().map(|m| m.name.to_string()).collect();
         assert_eq!(names, [APP_NAME, "Files"]);
         assert_eq!(bar[1].items.len(), 1, "Quit moved to the application menu");
+    }
+
+    #[test]
+    fn menu_command_round_trips_as_json() {
+        let cmd = MenuCommand(Action::Mkdir);
+        let json = serde_json::to_string(&cmd).unwrap();
+        let back: MenuCommand = serde_json::from_str(&json).unwrap();
+        assert_eq!(back, cmd);
     }
 }

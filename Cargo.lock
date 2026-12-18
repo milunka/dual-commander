@@ -1339,6 +1339,7 @@ dependencies = [
  "open",
  "regex",
  "ron",
+ "schemars",
  "serde",
  "serde_json",
  "sysinfo 0.40.4",

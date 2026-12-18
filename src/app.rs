@@ -18,6 +18,7 @@ use crate::util;
 use crate::viewer::Viewer;
 use crate::widgets::PopupItem;
 use gpui::{Bounds, ClipboardItem, FocusHandle, Pixels, Point};
+use serde::{Deserialize, Serialize};
 use std::cell::RefCell;
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
@@ -26,7 +27,7 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Instant;
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, gpui::private::schemars::JsonSchema)]
 pub enum Action {
     Help,
     About,

@@ -104,7 +104,7 @@ fn install_native_menu(cx: &mut gpui::App) {
         cx.quit();
     });
     cx.on_action(|c: &nm::MenuCommand, cx| {
-        let a = c.0;
+        let a = c.action;
         with_main(cx, |app, window, cx| {
             app.menu_clicked(cx, a);
             app.after_event(window, cx);

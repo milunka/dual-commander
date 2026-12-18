@@ -558,6 +558,8 @@ pub struct Panel {
     pub active: usize,
     /// Recently visited directories (Alt+Down).
     pub history: Vec<PathBuf>,
+    /// Full-view widths for Name, Ext, Size, Date and Attr. Zero keeps automatic layout.
+    pub column_widths: [f32; 5],
 }
 
 impl Panel {
@@ -577,6 +579,7 @@ impl Panel {
             tabs,
             active,
             history: st.history.clone(),
+            column_widths: st.column_widths,
         }
     }
 
@@ -585,6 +588,7 @@ impl Panel {
             tabs: self.tabs.iter().map(Tab::to_state).collect(),
             active_tab: self.active,
             history: self.history.iter().take(50).cloned().collect(),
+            column_widths: self.column_widths,
         }
     }
 

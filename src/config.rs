@@ -94,6 +94,9 @@ pub struct PanelState {
     pub tabs: Vec<TabState>,
     pub active_tab: usize,
     pub history: Vec<PathBuf>,
+    /// Full-view file-list column widths, in pixels, for Name, Ext, Size, Date and Attr.
+    /// Zero means that the columns still use their automatic widths.
+    pub column_widths: [f32; 5],
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
@@ -202,6 +205,7 @@ mod tests {
         let mut st = Persisted::default();
         st.settings.dark_mode = true;
         st.hotlist.push(PathBuf::from("/tmp/x"));
+        st.left.column_widths = [180.0, 50.0, 90.0, 140.0, 80.0];
         st.window = Some(WindowGeom {
             x: 10.0,
             y: 20.0,
@@ -213,6 +217,8 @@ mod tests {
         let back = load_from(d.path());
         assert!(back.settings.dark_mode);
         assert_eq!(back.hotlist, st.hotlist);
+        assert_eq!(back.left.column_widths, st.left.column_widths);
+        assert_eq!(back.right.column_widths, [0.0; 5]);
         assert_eq!(back.window, st.window);
     }
 

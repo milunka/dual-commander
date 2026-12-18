@@ -1931,11 +1931,13 @@ fn menu_clicks_wait_for_the_open_dialog() {
 #[test]
 fn native_menu_commands_dispatch_to_the_app() {
     let mut h = harness();
-    h.update(|_, cx| cx.bind_keys([gpui::KeyBinding::new(
-        "f20",
-        MenuCommand { action: Action::Mkdir },
-        None,
-    )]));
+    h.update(|_, cx| {
+        cx.bind_keys([gpui::KeyBinding::new(
+            "f20",
+            MenuCommand { action: Action::Mkdir },
+            None,
+        )])
+    });
     h.cx.dispatch_keystroke(
         h.window.into(),
         gpui::Keystroke {

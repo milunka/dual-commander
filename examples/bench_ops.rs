@@ -140,6 +140,9 @@ fn main() {
         let body = format!("file {i} ").repeat(50 + i % 300);
         fs::write(d.join(format!("f{i}.txt")), body).unwrap();
     }
+    if args.get(3).map(String::as_str) == Some("make") {
+        return;
+    }
     let files = files_of(&src);
     let _ = sh("sync", &work);
     println!("{n} files, {} OS", std::env::consts::OS);

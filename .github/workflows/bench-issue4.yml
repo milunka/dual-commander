@@ -5,7 +5,7 @@ name: bench-issue4
 on:
   push:
     branches: [4-macos-slow-copy-many-files]
-    paths: [examples/bench_ops.rs, .github/workflows/bench-issue4.yml]
+    paths: [examples/bench_ops.rs, src/**, .github/workflows/bench-issue4.yml]
 
 permissions:
   contents: read
@@ -16,22 +16,43 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        os: [macos-latest, windows-latest, ubuntu-latest]
+        os: [macos-latest, windows-latest]
     runs-on: ${{ matrix.os }}
     steps:
       - uses: actions/checkout@v7
       - uses: dtolnay/rust-toolchain@stable
       - uses: Swatinem/rust-cache@v2
-      - name: Linux libraries
-        if: runner.os == 'Linux'
-        run: sudo apt-get update && sudo apt-get install -y --no-install-recommends libxkbcommon-dev libxkbcommon-x11-dev
       - name: Build
-        run: cargo build --example bench_ops
-      - name: Run
+        run: cargo build --example bench_ops && cargo build
+      - name: In-app benchmark (real window, real notifier)
         shell: bash
         run: |
-          for run in 1 2 3; do
-            echo "run $run"
-            ./target/debug/examples/bench_ops "$RUNNER_TEMP/bench" 3000
-            echo
+          W="$RUNNER_TEMP/appbench"
+          if [ "$RUNNER_OS" = macOS ]; then
+            modes="visible hide hide-guard minimize visible"
+          else
+            modes="visible minimize visible"
+          fi
+          # Kill the app if it hangs.
+          run_app() {
+            "$@" 2>&1 | grep -E "DC_BENCH|panicked" &
+            local pid=$!
+            ( sleep 300; pkill -f target/debug/dual-commander ) &
+            local watchdog=$!
+            wait "$pid"
+            kill "$watchdog" 2>/dev/null || true
+          }
+          for n in 3000 20000; do
+            echo "== $n files"
+            ./target/debug/examples/bench_ops "$W" "$n" make
+            for mode in $modes; do
+              for kind in copy pack; do
+                rm -rf "$W/out" "$W/out.zip"
+                out="$W/out"; [ "$kind" = pack ] && out="$W/out.zip"
+                run_app env DC_BENCH="$kind;$W/src;$out;$mode" ./target/debug/dual-commander "$W" "$W"
+              done
+            done
           done
+      - name: CLI benchmark (no window)
+        shell: bash
+        run: ./target/debug/examples/bench_ops "$RUNNER_TEMP/bench" 3000

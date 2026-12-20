@@ -1,0 +1,37 @@
+# TEMPORARY (issue #4): measure copy / pack of thousands of small files on every OS.
+# Remove before merging.
+name: bench-issue4
+
+on:
+  push:
+    branches: [4-macos-slow-copy-many-files]
+    paths: [examples/bench_ops.rs, .github/workflows/bench-issue4.yml]
+
+permissions:
+  contents: read
+
+jobs:
+  bench:
+    name: Bench (${{ matrix.os }})
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [macos-latest, windows-latest, ubuntu-latest]
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@v7
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+      - name: Linux libraries
+        if: runner.os == 'Linux'
+        run: sudo apt-get update && sudo apt-get install -y --no-install-recommends libxkbcommon-dev libxkbcommon-x11-dev
+      - name: Build
+        run: cargo build --example bench_ops
+      - name: Run
+        shell: bash
+        run: |
+          for run in 1 2 3; do
+            echo "run $run"
+            ./target/debug/examples/bench_ops "$RUNNER_TEMP/bench" 3000
+            echo
+          done

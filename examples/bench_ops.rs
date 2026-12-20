@@ -143,6 +143,26 @@ fn main() {
     if args.get(3).map(String::as_str) == Some("make") {
         return;
     }
+    if args.get(3).map(String::as_str) == Some("quick") {
+        let n = n as f64;
+        let c = run(OpKind::Copy, vec![src.clone()], work.join("app_copy"));
+        let p = run(
+            OpKind::Pack {
+                base: work.clone(),
+                move_files: false,
+            },
+            vec![src.clone()],
+            work.join("a.zip"),
+        );
+        println!(
+            "quick: copy {c:7.3}s ({:6.1} ms/file)  pack {p:7.3}s ({:6.1} ms/file)  [{}]",
+            c * 1e3 / n,
+            p * 1e3 / n,
+            ops::sched_diag()
+        );
+        let _ = fs::remove_dir_all(&work);
+        return;
+    }
     let files = files_of(&src);
     let _ = sh("sync", &work);
     println!("{n} files, {} OS", std::env::consts::OS);

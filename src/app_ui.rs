@@ -278,7 +278,12 @@ impl App {
                 _ => {}
             });
             // Give the OS time to treat the app as hidden (App Nap).
-            cx.background_executor().timer(Duration::from_millis(5000)).await;
+            let wait = std::env::var("DC_BENCH_WAIT")
+                .ok()
+                .and_then(|v| v.parse().ok())
+                .unwrap_or(5000);
+            cx.background_executor().timer(Duration::from_millis(wait)).await;
+            let main_diag = crate::ops::sched_diag();
             let guard = mode
                 .ends_with("-guard")
                 .then(|| cx.background_executor().prevent_app_nap("benchmark"));
@@ -311,6 +316,7 @@ impl App {
                 ui,
                 p.errors.len()
             );
+            eprintln!("DC_BENCH   main thread: {main_diag}\nDC_BENCH   worker: {}", p.diag);
             drop(p);
             let _ = this.update(cx, |_, cx| cx.quit());
         })

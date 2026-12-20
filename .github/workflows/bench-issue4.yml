@@ -1,4 +1,4 @@
-# TEMPORARY (issue #4): measure copy / pack of thousands of small files on every OS.
+# TEMPORARY (issue #4): is the worker throttled (App Nap / background QoS) on macOS?
 # Remove before merging.
 name: bench-issue4
 
@@ -12,47 +12,62 @@ permissions:
 
 jobs:
   bench:
-    name: Bench (${{ matrix.os }})
-    strategy:
-      fail-fast: false
-      matrix:
-        os: [macos-latest, windows-latest]
-    runs-on: ${{ matrix.os }}
+    name: Bench (macos-latest)
+    runs-on: macos-latest
+    timeout-minutes: 90
     steps:
       - uses: actions/checkout@v7
       - uses: dtolnay/rust-toolchain@stable
       - uses: Swatinem/rust-cache@v2
       - name: Build
         run: cargo build --example bench_ops && cargo build
-      - name: In-app benchmark (real window, real notifier)
+      - name: System settings
+        run: |
+          echo "NSAppSleepDisabled: $(defaults read -g NSAppSleepDisabled 2>&1)"
+          mdutil -s / 2>&1 || true
+          sysctl -a 2>/dev/null | grep -i throttle || true
+          sw_vers; sysctl -n machdep.cpu.brand_string hw.ncpu
+      - name: CLI worker under different priorities, with and without competing I/O
         shell: bash
         run: |
-          W="$RUNNER_TEMP/appbench"
-          if [ "$RUNNER_OS" = macOS ]; then
-            modes="visible hide hide-guard minimize visible"
-          else
-            modes="visible minimize visible"
-          fi
-          # Kill the app if it hangs.
+          W="$RUNNER_TEMP/b"; L="$RUNNER_TEMP/load"; mkdir -p "$L"
+          B=./target/debug/examples/bench_ops
+          load_on() { ( while :; do dd if=/dev/zero of="$L/x" bs=1m count=64 2>/dev/null; sync; done ) & LOAD=$!; sleep 1; }
+          load_off() { kill "$LOAD" || true; wait "$LOAD" 2>/dev/null || true; rm -f "$L/x"; }
+          bench() { echo "--- $1"; shift; "$@" "$W" 500 quick || echo "failed: $?"; }
+          bench "default" $B
+          bench "taskpolicy -b (background)" taskpolicy -b $B
+          bench "taskpolicy -c utility" taskpolicy -c utility $B
+          load_on
+          bench "default + competing I/O" $B
+          bench "taskpolicy -c utility + competing I/O" taskpolicy -c utility $B
+          bench "taskpolicy -b (background) + competing I/O" taskpolicy -b $B
+          load_off
+      - name: App with App Nap allowed, with and without competing I/O
+        shell: bash
+        run: |
+          W="$RUNNER_TEMP/a"; L="$RUNNER_TEMP/load"; mkdir -p "$L"
+          load_on() { ( while :; do dd if=/dev/zero of="$L/x" bs=1m count=64 2>/dev/null; sync; done ) & LOAD=$!; sleep 1; }
+          load_off() { kill "$LOAD" || true; wait "$LOAD" 2>/dev/null || true; rm -f "$L/x"; }
           run_app() {
             "$@" 2>&1 | grep -E "DC_BENCH|panicked" &
             local pid=$!
-            ( sleep 300; pkill -f target/debug/dual-commander ) &
+            ( sleep 600; pkill -f target/debug/dual-commander ) &
             local watchdog=$!
-            wait "$pid"
+            wait "$pid" || true
             kill "$watchdog" 2>/dev/null || true
           }
-          for n in 3000 20000; do
-            echo "== $n files"
-            ./target/debug/examples/bench_ops "$W" "$n" make
-            for mode in $modes; do
+          ./target/debug/examples/bench_ops "$W" 500 make
+          for load in no yes; do
+            echo "== competing I/O: $load"
+            if [ "$load" = yes ]; then load_on; fi
+            for mode in visible hide hide-guard minimize; do
               for kind in copy pack; do
                 rm -rf "$W/out" "$W/out.zip"
                 out="$W/out"; [ "$kind" = pack ] && out="$W/out.zip"
-                run_app env DC_BENCH="$kind;$W/src;$out;$mode" ./target/debug/dual-commander "$W" "$W"
+                run_app env DC_BENCH_WAIT=15000 DC_BENCH="$kind;$W/src;$out;$mode" \
+                  ./target/debug/dual-commander "$W" "$W" -NSAppSleepDisabled NO
               done
             done
+            if [ "$load" = yes ]; then load_off; fi
           done
-      - name: CLI benchmark (no window)
-        shell: bash
-        run: ./target/debug/examples/bench_ops "$RUNNER_TEMP/bench" 3000

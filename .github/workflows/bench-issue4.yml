@@ -27,46 +27,51 @@ jobs:
           mdutil -s / 2>&1 || true
           sysctl -a 2>/dev/null | grep -i throttle || true
           sw_vers; sysctl -n machdep.cpu.brand_string hw.ncpu
-      - name: CLI worker under different priorities, with and without competing I/O
-        shell: bash
-        run: |
-          W="$RUNNER_TEMP/b"; L="$RUNNER_TEMP/load"; mkdir -p "$L"
-          B=./target/debug/examples/bench_ops
-          load_on() { ( while :; do dd if=/dev/zero of="$L/x" bs=1m count=64 2>/dev/null; sync; done ) & LOAD=$!; sleep 1; }
-          load_off() { kill "$LOAD" || true; wait "$LOAD" 2>/dev/null || true; rm -f "$L/x"; }
-          bench() { echo "--- $1"; shift; "$@" "$W" 500 quick || echo "failed: $?"; }
-          bench "default" $B
-          bench "taskpolicy -b (background)" taskpolicy -b $B
-          bench "taskpolicy -c utility" taskpolicy -c utility $B
-          load_on
-          bench "default + competing I/O" $B
-          bench "taskpolicy -c utility + competing I/O" taskpolicy -c utility $B
-          bench "taskpolicy -b (background) + competing I/O" taskpolicy -b $B
-          load_off
-      - name: App with App Nap allowed, with and without competing I/O
+      - name: App bundle launched by LaunchServices, App Nap enabled
         shell: bash
         run: |
           W="$RUNNER_TEMP/a"; L="$RUNNER_TEMP/load"; mkdir -p "$L"
+          APP="$RUNNER_TEMP/Bench.app"
+          mkdir -p "$APP/Contents/MacOS"
+          cp target/debug/dual-commander "$APP/Contents/MacOS/dual-commander"
+          cat >"$APP/Contents/Info.plist" <<'PLIST'
+          <?xml version="1.0" encoding="UTF-8"?>
+          <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+          <plist version="1.0">
+          <dict>
+            <key>CFBundleExecutable</key><string>dual-commander</string>
+            <key>CFBundleIdentifier</key><string>io.github.dualcommander.bench</string>
+            <key>CFBundleName</key><string>Bench</string>
+            <key>CFBundlePackageType</key><string>APPL</string>
+            <key>CFBundleShortVersionString</key><string>0.0.1</string>
+            <key>CFBundleVersion</key><string>1</string>
+            <key>NSHighResolutionCapable</key><true/>
+          </dict>
+          </plist>
+          PLIST
+          plutil -lint "$APP/Contents/Info.plist"
+          codesign --force -s - "$APP"
+          defaults write -g NSAppSleepDisabled -bool NO
+          defaults write io.github.dualcommander.bench NSAppSleepDisabled -bool NO
           load_on() { ( while :; do dd if=/dev/zero of="$L/x" bs=1m count=64 2>/dev/null; sync; done ) & LOAD=$!; sleep 1; }
           load_off() { kill "$LOAD" || true; wait "$LOAD" 2>/dev/null || true; rm -f "$L/x"; }
           run_app() {
-            "$@" 2>&1 | grep -E "DC_BENCH|panicked" &
-            local pid=$!
-            ( sleep 600; pkill -f target/debug/dual-commander ) &
+            local log="$RUNNER_TEMP/app.log"; rm -f "$log"
+            ( sleep 900; pkill -f Bench.app ) &
             local watchdog=$!
-            wait "$pid" || true
+            open -W -n --stderr "$log" --env DC_BENCH_WAIT=15000 --env DC_BENCH="$1" "$APP" --args "$W" "$W" || echo "open failed: $?"
             kill "$watchdog" 2>/dev/null || true
+            grep -E "DC_BENCH|panicked" "$log" || { echo "no result; log:"; tail -20 "$log"; }
           }
-          ./target/debug/examples/bench_ops "$W" 500 make
+          ./target/debug/examples/bench_ops "$W" 200 make
           for load in no yes; do
             echo "== competing I/O: $load"
             if [ "$load" = yes ]; then load_on; fi
-            for mode in visible hide hide-guard minimize; do
+            for mode in visible hide hide-guard; do
               for kind in copy pack; do
                 rm -rf "$W/out" "$W/out.zip"
                 out="$W/out"; [ "$kind" = pack ] && out="$W/out.zip"
-                run_app env DC_BENCH_WAIT=15000 DC_BENCH="$kind;$W/src;$out;$mode" \
-                  ./target/debug/dual-commander "$W" "$W" -NSAppSleepDisabled NO
+                run_app "$kind;$W/src;$out;$mode"
               done
             done
             if [ "$load" = yes ]; then load_off; fi

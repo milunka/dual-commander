@@ -26,8 +26,9 @@ RC_x86_64_pc_windows_gnu="$PWD/.github/scripts/fake-windres.sh" cargo clippy --t
 docker run --rm -v "$PWD":/repo -w /repo rhysd/actionlint:latest   # lint workflow changes
 ```
 
-Platform-specific code is selected with `#[cfg(windows)]`, `#[cfg(unix)]` and `#[cfg(target_os = "macos")]` (in `drives.rs`, `listing.rs`, `util.rs`, `viewer.rs`, `ops.rs`, `keys.rs` and `build.rs`), so a change that touches those must pass `cargo check` for Windows too.
-- **macOS cannot be checked from Linux**: GPUI's macOS build script only runs on a Mac (it generates the Metal shader sources; with the `runtime_shaders` feature we enable, they are compiled when the app starts, so no `xcrun metal` is needed). CI's macOS job covers it. Keep macOS-only code minimal and prefer `if cfg!(target_os = "macos")` over `#[cfg]` so it is type-checked everywhere (`native_menu.rs` builds on every platform and only macOS installs it).
+Platform-specific code is selected with `#[cfg(windows)]`, `#[cfg(unix)]` and `#[cfg(target_os = "macos")]` (in `drives.rs`, `listing.rs`, `util.rs`, `viewer.rs`, `ops.rs`, `macos_fs.rs`, `keys.rs` and `build.rs`), so a change that touches those must pass `cargo check` for Windows too.
+- **The crate cannot be checked for macOS from Linux**: GPUI's macOS build script only runs on a Mac (it generates the Metal shader sources; with the `runtime_shaders` feature we enable, they are compiled when the app starts, so no `xcrun metal` is needed). CI's macOS job covers it. Keep macOS-only code minimal and prefer `if cfg!(target_os = "macos")` over `#[cfg]` so it is type-checked everywhere (`native_menu.rs` builds on every platform and only macOS installs it).
+  - `ops.rs` and `macos_fs.rs` don't use GPUI: to type-check them for macOS, include them with `#[path]` in a scratch crate (with stubs for the few `crate::` items `ops.rs` uses) and run `cargo clippy --target x86_64-apple-darwin --all-targets` (that target's std is installed).
 - **Linux builds need no `-dev` packages**: fontconfig is loaded at run time (`yeslogic-fontconfig-sys` with `dlopen`), and `build.rs` symlinks the runtime `libxkbcommon.so.0` into `OUT_DIR` for the linker when `libxkbcommon-dev` is missing. Debug binaries are large (~800 MB); that is GPUI.
 
 ## Testing (mandatory)
@@ -137,6 +138,7 @@ TC-style keys can't go through normal widget focus handling: typed letters have 
 All background jobs send progress back through shared state and wake the UI with a `notify::Notifier` (the app's one sends on a channel that a GPUI task reads; it then calls `App::poll`). A 500 ms timer (`App::tick`) also polls: auto-refresh, the blinking caret, status messages, the 30 s autosave:
 - `ops.rs`: file operations run on a thread. Progress goes into `Arc<Mutex<Progress>>`. When the worker needs to ask something (overwrite? error?), it sets `Progress::question` and blocks until an `Answer` arrives over an mpsc channel. `App::poll` picks up finished operations, reloads both panels and clears the source selection.
 - `search.rs` (Find files) and `SizeJob` (directory sizes for Space and Ctrl+L) follow the same pattern.
+- While a file operation, a size job or Find Files runs (`App::busy`), `App::update_nap_guard` holds GPUI's `prevent_app_nap`. macOS throttles the disk I/O of an app in App Nap (window hidden or covered), which made copying thousands of small files take minutes (issue #4).
 - `drives.rs` refreshes the drive list every 3 seconds on its own thread, so a hung network mount never blocks the UI.
 - Auto-refresh compares each panel directory's mtime with `Tab::stamp` about once per second.
 

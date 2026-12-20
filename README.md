@@ -23,7 +23,10 @@ fallback) on Linux. The result is a single native executable.
   "Background" mode and Total Commander style questions (*Overwrite / Overwrite
   All / Overwrite All Older / Skip / Skip All / Cancel*, *Retry* on errors).
   Copy, move (rename when on the same file system), delete to trash or
-  permanently, create directories, inline rename.
+  permanently, create directories, inline rename. On macOS, copies keep Finder
+  tags, colour labels, the quarantine flag and other extended attributes (on APFS
+  files are cloned, as Finder does), and files unpacked from a downloaded archive
+  stay quarantined.
 * **Lister (F3)** — opens multi-gigabyte files instantly: large files are
   memory-mapped and only the visible lines are decoded each frame (no
   indexing). Text / binary / hex / image modes, line wrap, encodings (UTF-8,
@@ -208,7 +211,8 @@ size or zoom, `Esc` close.
   directly; on Windows and macOS it reports them like the main keyboard keys, so
   the app asks the operating system whether the keypad key is the one held down.
 * Archives: zip only; adding files into an existing archive with F5 is not
-  supported (use Alt+F5).
+  supported (use Alt+F5). Packing doesn't store macOS extended attributes (Finder
+  tags), unlike Finder's *Compress*.
 * FTP, plugins, the separate directory tree and the button bar are not
   implemented.
 
@@ -225,6 +229,7 @@ size or zoom, `Esc` close.
 | `src/panel.rs` | Panel / tab state: cursor, selection, history, filters |
 | `src/listing.rs` | Directory, zip-archive and list sources, sorting |
 | `src/ops.rs` | Background copy / move / delete / pack / unpack |
+| `src/macos_fs.rs` | macOS: APFS clones, extended attributes, quarantine, worker QoS |
 | `src/viewer.rs`, `src/lister.rs` | Lister: memory-mapped text / binary / hex / image viewer; its window |
 | `src/dialogs.rs`, `src/dialogs_ui.rs` | Modal dialogs (state and keys; views) and the F1 help |
 | `src/search.rs` | Find files |

@@ -3,8 +3,9 @@
 
 use crate::notify::Notifier;
 use crate::util;
+use std::collections::HashSet;
 use std::fs;
-use std::io::{Read, Write};
+use std::io::{self, Read, Seek, SeekFrom, Write};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::{channel, Receiver, Sender};
@@ -136,10 +137,13 @@ pub fn start(id: u64, req: OpRequest, source_side: usize, notifier: Notifier) ->
         overwrite: OverwriteMode::Ask,
         skip_errors: false,
         last_repaint: Instant::now(),
+        buf: Vec::new(),
     };
     std::thread::Builder::new()
         .name("file-op".into())
         .spawn(move || {
+            #[cfg(target_os = "macos")]
+            crate::macos_fs::set_user_initiated_qos();
             w.run(req);
             {
                 let mut p = w.p.lock().unwrap();
@@ -186,7 +190,12 @@ struct Worker {
     overwrite: OverwriteMode,
     skip_errors: bool,
     last_repaint: Instant,
+    /// Copy buffer, allocated once per operation (see `take_buf`).
+    buf: Vec<u8>,
 }
+
+/// Size of the copy buffer.
+const BUF_SIZE: usize = 1 << 20;
 
 impl Worker {
     fn cancelled(&self) -> bool {
@@ -279,6 +288,36 @@ impl Worker {
     fn file_done(&mut self) {
         self.p.lock().unwrap().done_files += 1;
         self.repaint();
+    }
+
+    /// The copy buffer, taken out of the worker while in use (give it back with
+    /// `self.buf = buf`). Allocating it once per operation instead of once per
+    /// file matters when there are thousands of small files.
+    fn take_buf(&mut self) -> Vec<u8> {
+        let buf = std::mem::take(&mut self.buf);
+        if buf.is_empty() {
+            vec![0u8; BUF_SIZE]
+        } else {
+            buf
+        }
+    }
+
+    /// Copy everything from `input` to `out`, counting the bytes.
+    /// Ok(false) = cancelled.
+    fn pump(&mut self, input: &mut impl Read, out: &mut impl Write, buf: &mut [u8]) -> io::Result<bool> {
+        loop {
+            if self.cancelled() {
+                return Ok(false);
+            }
+            let n = match input.read(buf) {
+                Ok(0) => return Ok(true),
+                Ok(n) => n,
+                Err(e) if e.kind() == io::ErrorKind::Interrupted => continue,
+                Err(e) => return Err(e),
+            };
+            out.write_all(&buf[..n])?;
+            self.add_bytes(n as u64);
+        }
     }
 
     fn run(&mut self, req: OpRequest) {
@@ -445,15 +484,15 @@ impl Worker {
                 self.add_bytes(b);
                 return Res::Ok;
             }
-            loop {
-                match fs::create_dir_all(dst) {
-                    Ok(()) => break,
+            let created = loop {
+                match make_dir(dst) {
+                    Ok(created) => break created,
                     Err(e) => match self.error(format!("Cannot create directory {}: {e}", dst.display())) {
                         Res::Ok => continue,
                         other => return other,
                     },
                 }
-            }
+            };
             let children: Vec<PathBuf> = match fs::read_dir(src) {
                 Ok(rd) => rd.flatten().map(|d| d.path()).collect(),
                 Err(e) => return self.fail(format!("Cannot read directory {}: {e}", src.display())),
@@ -467,9 +506,20 @@ impl Worker {
                     Res::Abort => return Res::Abort,
                 }
             }
-            if let Ok(m) = md.modified() {
-                let _ = fs::File::open(dst).and_then(|f| f.set_modified(m));
+            if let Ok(d) = fs::File::open(dst) {
+                // macOS: a new directory gets the source's Finder tags etc.
+                #[cfg(target_os = "macos")]
+                if created {
+                    if let Ok(s) = fs::File::open(src) {
+                        let _ = crate::macos_fs::copy_xattrs(&s, &d);
+                    }
+                }
+                if let Ok(m) = md.modified() {
+                    let _ = d.set_modified(m);
+                }
             }
+            #[cfg(not(target_os = "macos"))]
+            let _ = created;
             if is_move && all_ok {
                 if let Err(e) = fs::remove_dir(src) {
                     return self.fail(format!("Cannot remove directory {}: {e}", src.display()));
@@ -480,7 +530,8 @@ impl Worker {
 
         // File or symlink
         self.set_current(src, Some(dst), md.len());
-        if fs::symlink_metadata(dst).is_ok() {
+        let replace = fs::symlink_metadata(dst).is_ok();
+        if replace {
             match self.decide_overwrite(src, dst) {
                 Res::Ok => {}
                 Res::Skipped => {
@@ -528,7 +579,7 @@ impl Worker {
         }
 
         loop {
-            match self.copy_file(src, dst, &md) {
+            match self.copy_file(src, dst, &md, replace) {
                 Ok(true) => break,
                 Ok(false) => return Res::Abort, // cancelled
                 Err(e) => match self.error(format!("Cannot copy {}\nto {}:\n{e}", src.display(), dst.display())) {
@@ -551,38 +602,49 @@ impl Worker {
         Res::Ok
     }
 
-    /// Copy file contents with progress. Ok(false) = cancelled.
-    fn copy_file(&mut self, src: &Path, dst: &Path, md: &fs::Metadata) -> std::io::Result<bool> {
+    /// Copy a file with its contents, modification time, permissions and (macOS)
+    /// extended attributes. `replace`: `dst` exists and is to be overwritten.
+    /// Ok(false) = cancelled.
+    ///
+    /// Every file system call counts when there are thousands of small files
+    /// (and more so when the system throttles the process's disk I/O), so the
+    /// metadata is set on the open file instead of looking the path up again.
+    fn copy_file(&mut self, src: &Path, dst: &Path, md: &fs::Metadata, replace: bool) -> io::Result<bool> {
         let mut input = fs::File::open(src)?;
-        // Make a read-only target writable before overwriting it.
-        if let Ok(dmd) = fs::metadata(dst) {
-            let mut perm = dmd.permissions();
-            if perm.readonly() {
-                #[allow(clippy::permissions_set_readonly_false)]
-                perm.set_readonly(false);
-                let _ = fs::set_permissions(dst, perm);
+        // macOS: clone on APFS, as Finder does. It is instant and keeps the
+        // permissions, timestamps and extended attributes.
+        #[cfg(target_os = "macos")]
+        if !replace && crate::macos_fs::clone_file(&input, dst).is_ok() {
+            self.add_bytes(md.len());
+            return Ok(true);
+        }
+        if replace {
+            // Make a read-only target writable before overwriting it.
+            if let Ok(dmd) = fs::metadata(dst) {
+                let mut perm = dmd.permissions();
+                if perm.readonly() {
+                    #[allow(clippy::permissions_set_readonly_false)]
+                    perm.set_readonly(false);
+                    let _ = fs::set_permissions(dst, perm);
+                }
             }
         }
         let mut out = fs::File::create(dst)?;
-        let mut buf = vec![0u8; 1 << 20];
-        loop {
-            if self.cancelled() {
-                drop(out);
-                let _ = fs::remove_file(dst);
-                return Ok(false);
-            }
-            let n = input.read(&mut buf)?;
-            if n == 0 {
-                break;
-            }
-            out.write_all(&buf[..n])?;
-            self.add_bytes(n as u64);
+        let mut buf = self.take_buf();
+        let copied = self.pump(&mut input, &mut out, &mut buf);
+        self.buf = buf;
+        if !copied? {
+            drop(out);
+            let _ = fs::remove_file(dst);
+            return Ok(false);
         }
+        // Extended attributes before the permissions: a read-only file can't take them.
+        #[cfg(target_os = "macos")]
+        let _ = crate::macos_fs::copy_xattrs(&input, &out);
         if let Ok(m) = md.modified() {
             let _ = out.set_modified(m);
         }
-        drop(out);
-        let _ = fs::set_permissions(dst, md.permissions());
+        let _ = out.set_permissions(md.permissions());
         Ok(true)
     }
 
@@ -717,8 +779,9 @@ impl Worker {
                 return;
             }
         };
-        let mut zip = zip::ZipWriter::new(std::io::BufWriter::new(file));
-        let mut files: Vec<(PathBuf, String, bool)> = Vec::new(); // (path, name in zip, is_dir)
+        let mut zip = zip::ZipWriter::new(SeekBuf::new(file));
+        // (path, name in zip, is_dir, metadata (of the target for a link))
+        let mut files: Vec<(PathBuf, String, bool, Option<fs::Metadata>)> = Vec::new();
         let mut stack: Vec<PathBuf> = sources.to_vec();
         while let Some(p) = stack.pop() {
             if p == archive {
@@ -727,7 +790,7 @@ impl Worker {
             let rel = p.strip_prefix(base).unwrap_or(&p).to_string_lossy().replace('\\', "/");
             match fs::symlink_metadata(&p) {
                 Ok(md) if md.is_dir() => {
-                    files.push((p.clone(), format!("{rel}/"), true));
+                    files.push((p.clone(), format!("{rel}/"), true, Some(md)));
                     if let Ok(rd) = fs::read_dir(&p) {
                         let mut kids: Vec<PathBuf> = rd.flatten().map(|d| d.path()).collect();
                         kids.sort();
@@ -735,16 +798,20 @@ impl Worker {
                         stack.extend(kids);
                     }
                 }
-                Ok(_) => files.push((p.clone(), rel, false)),
+                // A link is packed as the file it points to.
+                Ok(md) if md.file_type().is_symlink() => {
+                    let md = fs::metadata(&p).ok();
+                    files.push((p, rel, false, md));
+                }
+                Ok(md) => files.push((p, rel, false, Some(md))),
                 Err(e) => self.p.lock().unwrap().errors.push(format!("{}: {e}", p.display())),
             }
         }
-        let mut buf = vec![0u8; 1 << 20];
-        for (path, name, is_dir) in &files {
+        let mut buf = self.take_buf();
+        for (path, name, is_dir, md) in &files {
             if self.cancelled() {
                 break;
             }
-            let md = fs::metadata(path).ok();
             let mut opts = SimpleFileOptions::default()
                 .compression_method(zip::CompressionMethod::Deflated)
                 .large_file(md.as_ref().map(|m| m.len() >= u32::MAX as u64).unwrap_or(false));
@@ -752,7 +819,7 @@ impl Worker {
                 opts = opts.last_modified_time(t);
             }
             #[cfg(unix)]
-            if let Some(m) = &md {
+            if let Some(m) = md {
                 use std::os::unix::fs::PermissionsExt;
                 opts = opts.unix_permissions(m.permissions().mode() & 0o7777);
             }
@@ -766,18 +833,7 @@ impl Worker {
             let r = (|| -> Result<bool, String> {
                 zip.start_file(name.clone(), opts).map_err(|e| e.to_string())?;
                 let mut f = fs::File::open(path).map_err(|e| e.to_string())?;
-                loop {
-                    if self.cancelled() {
-                        return Ok(false);
-                    }
-                    let n = f.read(&mut buf).map_err(|e| e.to_string())?;
-                    if n == 0 {
-                        break;
-                    }
-                    zip.write_all(&buf[..n]).map_err(|e| e.to_string())?;
-                    self.add_bytes(n as u64);
-                }
-                Ok(true)
+                self.pump(&mut f, &mut zip, &mut buf).map_err(|e| e.to_string())
             })();
             match r {
                 Ok(true) => self.file_done(),
@@ -785,7 +841,12 @@ impl Worker {
                 Err(e) => self.p.lock().unwrap().errors.push(format!("{}: {e}", path.display())),
             }
         }
-        if let Err(e) = zip.finish() {
+        self.buf = buf;
+        let finished = zip
+            .finish()
+            .map_err(|e| e.to_string())
+            .and_then(|mut w| w.flush().map_err(|e| e.to_string()));
+        if let Err(e) = finished {
             self.p
                 .lock()
                 .unwrap()
@@ -850,6 +911,20 @@ impl Worker {
                 return;
             }
         };
+        // macOS: what comes out of a downloaded (quarantined) archive stays
+        // quarantined, as with Archive Utility, so Gatekeeper still checks it.
+        #[cfg(target_os = "macos")]
+        let quarantine = crate::macos_fs::quarantine(&f);
+        let new_dir = |d: &Path| {
+            #[cfg(target_os = "macos")]
+            if let Some(q) = &quarantine {
+                if let Ok(f) = fs::File::open(d) {
+                    crate::macos_fs::set_quarantine(&f, q);
+                }
+            }
+            #[cfg(not(target_os = "macos"))]
+            let _ = d;
+        };
         let mut zip = match zip::ZipArchive::new(std::io::BufReader::new(f)) {
             Ok(z) => z,
             Err(e) => {
@@ -861,10 +936,10 @@ impl Worker {
                 return;
             }
         };
-        // Plan
+        // Plan (the raw entries: no decompressor is needed for the names)
         let mut plan: Vec<(usize, PathBuf, bool, u64)> = Vec::new();
         for i in 0..zip.len() {
-            let Ok(file) = zip.by_index(i) else { continue };
+            let Ok(file) = zip.by_index_raw(i) else { continue };
             let Ok(name) = file.name() else { continue };
             let name = name.replace('\\', "/").trim_matches('/').to_string();
             if name.is_empty() || name.split('/').any(|c| c == "..") {
@@ -882,19 +957,21 @@ impl Worker {
             p.total_files += plan.iter().filter(|x| !x.2).count() as u64;
             p.scanning = false;
         }
-        let mut buf = vec![0u8; 1 << 20];
+        let mut buf = self.take_buf();
+        // Directories that exist or were created (not to ask the OS again for every file).
+        let mut dirs: HashSet<PathBuf> = HashSet::new();
         for (i, target, is_dir, size) in plan {
             if self.cancelled() {
                 break;
             }
             if is_dir {
-                if let Err(e) = fs::create_dir_all(&target) {
+                if let Err(e) = make_dirs(&target, &mut dirs, &new_dir) {
                     self.p.lock().unwrap().errors.push(format!("{}: {e}", target.display()));
                 }
                 continue;
             }
             if let Some(parent) = target.parent() {
-                let _ = fs::create_dir_all(parent);
+                let _ = make_dirs(parent, &mut dirs, &new_dir);
             }
             self.set_current(
                 &PathBuf::from(format!("{} [{}]", archive.display(), i)),
@@ -917,18 +994,14 @@ impl Worker {
                 let mtime = crate::listing::zip_time(file.last_modified());
                 let mode = file.unix_mode();
                 let mut out = fs::File::create(&target).map_err(|e| e.to_string())?;
-                loop {
-                    if self.cancelled() {
-                        drop(out);
-                        let _ = fs::remove_file(&target);
-                        return Ok(false);
-                    }
-                    let n = file.read(&mut buf).map_err(|e| e.to_string())?;
-                    if n == 0 {
-                        break;
-                    }
-                    out.write_all(&buf[..n]).map_err(|e| e.to_string())?;
-                    self.add_bytes(n as u64);
+                if !self.pump(&mut file, &mut out, &mut buf).map_err(|e| e.to_string())? {
+                    drop(out);
+                    let _ = fs::remove_file(&target);
+                    return Ok(false);
+                }
+                #[cfg(target_os = "macos")]
+                if let Some(q) = &quarantine {
+                    crate::macos_fs::set_quarantine(&out, q);
                 }
                 if let Some(t) = mtime {
                     let _ = out.set_modified(t);
@@ -936,7 +1009,7 @@ impl Worker {
                 #[cfg(unix)]
                 if let Some(m) = mode {
                     use std::os::unix::fs::PermissionsExt;
-                    let _ = fs::set_permissions(&target, fs::Permissions::from_mode(m & 0o7777));
+                    let _ = out.set_permissions(fs::Permissions::from_mode(m & 0o7777));
                 }
                 #[cfg(not(unix))]
                 let _ = mode;
@@ -948,6 +1021,7 @@ impl Worker {
                 Err(e) => self.p.lock().unwrap().errors.push(format!("{}: {e}", target.display())),
             }
         }
+        self.buf = buf;
     }
 
     fn decide_overwrite_zip(&mut self, dst: &Path) -> Res {
@@ -997,9 +1071,149 @@ fn to_zip_time(t: SystemTime) -> Option<zip::DateTime> {
     .ok()
 }
 
+/// Create the directory `dir` (and missing parents). Ok(false): it existed.
+fn make_dir(dir: &Path) -> io::Result<bool> {
+    match fs::create_dir(dir) {
+        Ok(()) => Ok(true),
+        Err(e) if e.kind() == io::ErrorKind::AlreadyExists && dir.is_dir() => Ok(false),
+        Err(e) if e.kind() == io::ErrorKind::NotFound => fs::create_dir_all(dir).map(|()| true),
+        Err(e) => Err(e),
+    }
+}
+
+/// Create `dir` and its missing parents unless `known` lists it already, and
+/// add them to `known`. `created` is called for each directory that was missing.
+fn make_dirs(dir: &Path, known: &mut HashSet<PathBuf>, created: &dyn Fn(&Path)) -> io::Result<()> {
+    if known.contains(dir) {
+        return Ok(());
+    }
+    let mut missing = Vec::new();
+    let mut d = Some(dir);
+    while let Some(p) = d {
+        if known.contains(p) || p.is_dir() {
+            break;
+        }
+        missing.push(p.to_path_buf());
+        d = p.parent();
+    }
+    fs::create_dir_all(dir)?;
+    for p in missing.into_iter().rev() {
+        created(&p);
+        known.insert(p);
+    }
+    known.insert(dir.to_path_buf());
+    Ok(())
+}
+
+/// Size of the [`SeekBuf`] buffer: big enough that the zip writer's trip back
+/// to an entry's header usually stays inside it.
+const SEEK_BUF_SIZE: usize = 4 << 20;
+
+/// A write buffer that also takes seeks. The zip writer goes back to every
+/// entry's header to fill in its size and CRC; with `BufWriter` each of those
+/// seeks (and each position query) flushes the buffer and calls the OS. Here a
+/// seek within the bytes still in the buffer only moves the position.
+struct SeekBuf<W: Write + Seek> {
+    inner: W,
+    /// Bytes not written yet, for the stream positions `start..start + buf.len()`.
+    buf: Vec<u8>,
+    cap: usize,
+    /// Stream position of `buf[0]`; `inner` is positioned there.
+    start: u64,
+    /// The current position, within `start..=start + buf.len()`.
+    pos: u64,
+}
+
+impl<W: Write + Seek> SeekBuf<W> {
+    /// `inner` must be at position 0 (a new file).
+    fn new(inner: W) -> Self {
+        Self::with_capacity(inner, SEEK_BUF_SIZE)
+    }
+
+    fn with_capacity(inner: W, cap: usize) -> Self {
+        SeekBuf {
+            inner,
+            buf: Vec::with_capacity(cap),
+            cap,
+            start: 0,
+            pos: 0,
+        }
+    }
+
+    /// Write out the buffer; afterwards `inner` is at `pos`.
+    fn flush_buf(&mut self) -> io::Result<()> {
+        if !self.buf.is_empty() {
+            self.inner.write_all(&self.buf)?;
+            self.start += self.buf.len() as u64;
+            self.buf.clear();
+        }
+        if self.pos != self.start {
+            self.inner.seek(SeekFrom::Start(self.pos))?;
+            self.start = self.pos;
+        }
+        Ok(())
+    }
+}
+
+impl<W: Write + Seek> Write for SeekBuf<W> {
+    fn write(&mut self, data: &[u8]) -> io::Result<usize> {
+        if (self.pos - self.start) as usize + data.len() > self.cap {
+            self.flush_buf()?;
+            if data.len() >= self.cap {
+                let n = self.inner.write(data)?;
+                self.pos += n as u64;
+                self.start = self.pos;
+                return Ok(n);
+            }
+        }
+        let off = (self.pos - self.start) as usize;
+        let overlap = (self.buf.len() - off).min(data.len());
+        self.buf[off..off + overlap].copy_from_slice(&data[..overlap]);
+        self.buf.extend_from_slice(&data[overlap..]);
+        self.pos += data.len() as u64;
+        Ok(data.len())
+    }
+
+    fn flush(&mut self) -> io::Result<()> {
+        self.flush_buf()?;
+        self.inner.flush()
+    }
+}
+
+impl<W: Write + Seek> Seek for SeekBuf<W> {
+    fn seek(&mut self, to: SeekFrom) -> io::Result<u64> {
+        let target = match to {
+            SeekFrom::Start(p) => Some(p),
+            SeekFrom::Current(d) => self.pos.checked_add_signed(d),
+            SeekFrom::End(_) => None,
+        };
+        match target {
+            Some(t) if t >= self.start && t <= self.start + self.buf.len() as u64 => {
+                self.pos = t;
+                Ok(t)
+            }
+            _ => {
+                self.flush_buf()?;
+                let p = self.inner.seek(to)?;
+                self.start = p;
+                self.pos = p;
+                Ok(p)
+            }
+        }
+    }
+}
+
+impl<W: Write + Seek> Drop for SeekBuf<W> {
+    fn drop(&mut self) {
+        let _ = self.flush_buf();
+    }
+}
+
 /// Extract a single archive entry to a temporary file (for viewing/editing). Blocking.
 pub fn extract_to_temp(archive: &Path, inner: &str) -> Result<PathBuf, String> {
     let f = fs::File::open(archive).map_err(|e| e.to_string())?;
+    #[cfg(target_os = "macos")]
+    let quarantine = crate::macos_fs::quarantine(&f);
     let mut zip = zip::ZipArchive::new(std::io::BufReader::new(f)).map_err(|e| e.to_string())?;
     let dir = std::env::temp_dir().join(format!("dual-commander-{}", std::process::id()));
     fs::create_dir_all(&dir).map_err(|e| e.to_string())?;
@@ -1013,6 +1227,10 @@ pub fn extract_to_temp(archive: &Path, inner: &str) -> Result<PathBuf, String> {
         let target = dir.join(fname);
         let mut out = fs::File::create(&target).map_err(|e| e.to_string())?;
         std::io::copy(&mut file, &mut out).map_err(|e| e.to_string())?;
+        #[cfg(target_os = "macos")]
+        if let Some(q) = &quarantine {
+            crate::macos_fs::set_quarantine(&out, q);
+        }
         return Ok(target);
     }
     Err(format!("{inner} not found in archive"))
@@ -1022,4 +1240,87 @@ pub fn extract_to_temp(archive: &Path, inner: &str) -> Result<PathBuf, String> {
 pub fn cleanup_temp() {
     let dir = std::env::temp_dir().join(format!("dual-commander-{}", std::process::id()));
     let _ = fs::remove_dir_all(dir);
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::io::Cursor;
+
+    /// Random writes and seeks through a `SeekBuf` leave the same bytes as the
+    /// same calls made on the stream itself.
+    #[test]
+    fn seek_buf_matches_direct_writes() {
+        let mut seed = 0x2545_f491_4f6c_dd1d_u64;
+        let mut rnd = move |n: u64| {
+            seed = seed
+                .wrapping_mul(6_364_136_223_846_793_005)
+                .wrapping_add(1_442_695_040_888_963_407);
+            (seed >> 33) % n
+        };
+        for cap in [1, 7, 64, 4096] {
+            let mut direct = Cursor::new(Vec::new());
+            let mut sb = SeekBuf::with_capacity(Cursor::new(Vec::new()), cap);
+            for step in 0..3000 {
+                let len = direct.get_ref().len() as u64;
+                match rnd(6) {
+                    0..=2 => {
+                        let n = rnd(cap as u64 * 2 + 2) as usize;
+                        let data: Vec<u8> = (0..n).map(|i| (step + i) as u8).collect();
+                        direct.write_all(&data).unwrap();
+                        sb.write_all(&data).unwrap();
+                    }
+                    3 => {
+                        // Anywhere, also past the end.
+                        let to = SeekFrom::Start(rnd(len + 3));
+                        assert_eq!(sb.seek(to).unwrap(), direct.seek(to).unwrap());
+                    }
+                    4 => {
+                        let to = SeekFrom::Current(rnd(len + 1) as i64 - direct.position() as i64);
+                        assert_eq!(sb.seek(to).unwrap(), direct.seek(to).unwrap());
+                    }
+                    _ => {
+                        let to = SeekFrom::End(-(rnd(len + 1) as i64));
+                        assert_eq!(sb.seek(to).unwrap(), direct.seek(to).unwrap());
+                    }
+                }
+                assert_eq!(sb.stream_position().unwrap(), direct.position(), "step {step}");
+            }
+            sb.flush().unwrap();
+            assert_eq!(sb.inner.get_ref(), direct.get_ref(), "capacity {cap}");
+        }
+    }
+
+    /// The zip writer's trips back to the entry headers, inside the buffer and
+    /// (for entries bigger than it) outside, give a valid archive.
+    #[test]
+    fn zip_written_through_seek_buf_reads_back() {
+        use zip::write::SimpleFileOptions;
+        let big: Vec<u8> = (0..200_000u32)
+            .map(|i| (i.wrapping_mul(2_654_435_761) >> 13) as u8)
+            .collect();
+        let files: [(&str, &[u8]); 4] = [
+            ("a.txt", b"hello"),
+            ("dir/big.bin", &big),
+            ("dir/empty", b""),
+            ("z.txt", b"last"),
+        ];
+        for cap in [16, 1000, SEEK_BUF_SIZE] {
+            let mut z = zip::ZipWriter::new(SeekBuf::with_capacity(Cursor::new(Vec::new()), cap));
+            let opts = SimpleFileOptions::default().compression_method(zip::CompressionMethod::Deflated);
+            for (name, data) in files {
+                z.start_file(name, opts).unwrap();
+                z.write_all(data).unwrap();
+            }
+            let mut w = z.finish().unwrap();
+            w.flush().unwrap();
+            let mut r = zip::ZipArchive::new(Cursor::new(w.inner.get_ref().clone())).unwrap();
+            assert_eq!(r.len(), files.len());
+            for (name, data) in files {
+                let mut out = Vec::new();
+                r.by_name(name).unwrap().read_to_end(&mut out).unwrap();
+                assert_eq!(out, data, "{name} (buffer {cap})");
+            }
+        }
+    }
 }

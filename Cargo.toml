@@ -56,6 +56,8 @@ arboard = { version = "3.7", default-features = false, features = ["wayland-data
 # in GPUI's build script, which would need Xcode's Metal toolchain (`xcrun metal`).
 [target.'cfg(target_os = "macos")'.dependencies]
 gpui_platform = { version = "0.3.0", features = ["runtime_shaders"] }
+# APFS clones, extended attributes (Finder tags, quarantine) and thread QoS (macos_fs.rs).
+libc = "0.2"
 
 [dev-dependencies]
 tempfile = "3"

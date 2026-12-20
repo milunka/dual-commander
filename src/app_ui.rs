@@ -255,6 +255,7 @@ impl App {
     /// Connect the app to its window: keyboard focus and the periodic tick
     /// (auto-refresh, blinking caret, status messages). The tests call this too.
     pub fn attach(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.executor = Some(cx.background_executor().clone());
         let focus = cx.focus_handle();
         window.focus(&focus, cx);
         self.focus = Some(focus);
@@ -425,6 +426,7 @@ impl App {
                 self.status = None;
             }
         }
+        self.update_nap_guard();
     }
 
     // ------------------------------------------------------------ events

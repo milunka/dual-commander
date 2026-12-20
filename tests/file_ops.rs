@@ -369,3 +369,238 @@ fn extract_single_file_to_temp() {
     assert_eq!(read(&p), "inside");
     assert!(ops::extract_to_temp(&zip, "missing.txt").is_err());
 }
+
+#[test]
+fn copy_keeps_read_only_files_read_only_and_can_overwrite_them() {
+    let (_t, src, dst) = setup();
+    let a = src.join("a.txt");
+    let mut perm = fs::metadata(&a).unwrap().permissions();
+    perm.set_readonly(true);
+    fs::set_permissions(&a, perm).unwrap();
+    let o = run(req(OpKind::Copy, vec![a.clone()], &dst), no_questions);
+    assert!(o.errors.is_empty(), "{:?}", o.errors);
+    let copy = dst.join("a.txt");
+    assert!(fs::metadata(&copy).unwrap().permissions().readonly());
+    assert_eq!(read(&copy), "hello");
+
+    // Over the read-only copy (a new source with other content).
+    let b = write(&src, "b/a.txt", "newer");
+    let o = run(req(OpKind::Copy, vec![b], &dst), |_| Answer::Overwrite);
+    assert!(o.errors.is_empty(), "{:?}", o.errors);
+    assert_eq!(read(&copy), "newer");
+
+    // Leave nothing read-only behind (Windows can't delete it).
+    for p in [&a, &copy] {
+        let mut perm = fs::metadata(p).unwrap().permissions();
+        #[allow(clippy::permissions_set_readonly_false)]
+        perm.set_readonly(false);
+        fs::set_permissions(p, perm).unwrap();
+    }
+}
+
+#[test]
+fn copying_many_small_files_keeps_every_byte() {
+    let t = tempfile::tempdir().unwrap();
+    let src = t.path().join("many");
+    let mut expected = Vec::new();
+    for i in 0..300 {
+        let content = format!("file {i} ").repeat(1 + i % 50);
+        write(&src, &format!("d{}/f{i}.txt", i % 7), &content);
+        expected.push((format!("d{}/f{i}.txt", i % 7), content));
+    }
+    let dst = t.path().join("dst");
+    fs::create_dir_all(&dst).unwrap();
+    let o = run(req(OpKind::Copy, vec![src], &dst), no_questions);
+    assert!(o.errors.is_empty(), "{:?}", o.errors);
+    for (rel, content) in expected {
+        assert_eq!(read(&dst.join("many").join(rel)), content);
+    }
+}
+
+#[cfg(unix)]
+#[test]
+fn unpack_restores_permissions_and_times() {
+    use std::os::unix::fs::PermissionsExt;
+    let (t, src, dst) = setup();
+    let script = write(&src, "bin/run.sh", "#!/bin/sh");
+    fs::set_permissions(&script, fs::Permissions::from_mode(0o750)).unwrap();
+    // Zip times have a two-second resolution.
+    let mtime = std::time::SystemTime::UNIX_EPOCH + std::time::Duration::from_secs(1_600_000_000);
+    fs::File::options()
+        .write(true)
+        .open(&script)
+        .unwrap()
+        .set_modified(mtime)
+        .unwrap();
+    let zip = t.path().join("p.zip");
+    let kind = OpKind::Pack {
+        base: src.clone(),
+        move_files: false,
+    };
+    run(req(kind, vec![src.join("bin")], &zip), no_questions);
+    let o = run(
+        req(OpKind::Unpack { separate_dirs: false }, vec![zip], &dst),
+        no_questions,
+    );
+    assert!(o.errors.is_empty(), "{:?}", o.errors);
+    let md = fs::metadata(dst.join("bin/run.sh")).unwrap();
+    assert_eq!(md.permissions().mode() & 0o777, 0o750);
+    assert_eq!(md.modified().unwrap(), mtime);
+}
+
+/// macOS: extended attributes (Finder tags and labels, the quarantine flag).
+/// Checked with the system's `xattr` tool, independently of the app's code.
+#[cfg(target_os = "macos")]
+mod macos_xattrs {
+    use super::*;
+    use std::process::Command;
+
+    const TAGS: &str = "com.apple.metadata:_kMDItemUserTags";
+    const FINDER_INFO: &str = "com.apple.FinderInfo";
+    const QUARANTINE: &str = "com.apple.quarantine";
+    /// A binary plist with the tag "Red" (colour 6), as Finder writes it.
+    const RED_TAG: &str =
+        "62706C6973743030A101555265640A36080A0000000000000101000000000000000200000000000000000000000000000010";
+    /// Finder info with the red colour label.
+    const RED_LABEL: &str = "0000000000000000000C00000000000000000000000000000000000000000000";
+    const DOWNLOADED: &str = "0083;65f0a2b1;Safari;";
+
+    fn xattr(args: &[&str], path: &Path) -> Option<String> {
+        let out = Command::new("xattr").args(args).arg(path).output().expect("run xattr");
+        out.status
+            .success()
+            .then(|| String::from_utf8_lossy(&out.stdout).trim().to_string())
+    }
+
+    fn set_hex(path: &Path, name: &str, hex: &str) {
+        assert!(
+            xattr(&["-wx", name, hex], path).is_some(),
+            "xattr -wx {name} {}",
+            path.display()
+        );
+    }
+
+    fn set(path: &Path, name: &str, value: &str) {
+        assert!(
+            xattr(&["-w", name, value], path).is_some(),
+            "xattr -w {name} {}",
+            path.display()
+        );
+    }
+
+    /// The attribute's value (in hex), if the file has it.
+    fn get(path: &Path, name: &str) -> Option<String> {
+        xattr(&["-px", name], path)
+    }
+
+    /// Give `path` a Finder tag, a colour label, the quarantine flag and an attribute of our own.
+    fn decorate(path: &Path) {
+        set_hex(path, TAGS, RED_TAG);
+        set_hex(path, FINDER_INFO, RED_LABEL);
+        set(path, QUARANTINE, DOWNLOADED);
+        set(path, "com.example.note", "kept");
+    }
+
+    fn assert_same_attrs(src: &Path, dst: &Path) {
+        for name in [TAGS, FINDER_INFO, QUARANTINE, "com.example.note"] {
+            let want = get(src, name);
+            assert!(want.is_some(), "{} has {name}", src.display());
+            assert_eq!(get(dst, name), want, "{name} of {}", dst.display());
+        }
+    }
+
+    #[test]
+    fn copy_keeps_extended_attributes_of_files_and_directories() {
+        let (_t, src, dst) = setup();
+        decorate(&src.join("a.txt"));
+        decorate(&src.join("dir"));
+        decorate(&src.join("dir/sub/y.txt"));
+        let o = run(
+            req(OpKind::Copy, vec![src.join("a.txt"), src.join("dir")], &dst),
+            no_questions,
+        );
+        assert!(o.errors.is_empty(), "{:?}", o.errors);
+        assert_same_attrs(&src.join("a.txt"), &dst.join("a.txt"));
+        assert_same_attrs(&src.join("dir"), &dst.join("dir"));
+        assert_same_attrs(&src.join("dir/sub/y.txt"), &dst.join("dir/sub/y.txt"));
+        assert_eq!(read(&dst.join("dir/sub/y.txt")), "yy");
+    }
+
+    #[test]
+    fn overwriting_gives_the_target_the_sources_attributes() {
+        let (_t, src, dst) = setup();
+        decorate(&src.join("a.txt"));
+        let old = write(&dst, "a.txt", "old content");
+        set(&old, "com.example.stale", "from the old file");
+        let o = run(req(OpKind::Copy, vec![src.join("a.txt")], &dst), |_| Answer::Overwrite);
+        assert!(o.errors.is_empty(), "{:?}", o.errors);
+        assert_eq!(read(&old), "hello");
+        assert_same_attrs(&src.join("a.txt"), &old);
+        assert_eq!(
+            get(&old, "com.example.stale"),
+            None,
+            "the old file's attributes are gone"
+        );
+    }
+
+    #[test]
+    fn move_keeps_extended_attributes() {
+        let (_t, src, dst) = setup();
+        decorate(&src.join("a.txt"));
+        let before = get(&src.join("a.txt"), TAGS);
+        let o = run(req(OpKind::Move, vec![src.join("a.txt")], &dst), no_questions);
+        assert!(o.errors.is_empty(), "{:?}", o.errors);
+        assert_eq!(get(&dst.join("a.txt"), TAGS), before);
+        assert!(get(&dst.join("a.txt"), QUARANTINE).is_some());
+    }
+
+    #[test]
+    fn files_unpacked_from_a_quarantined_archive_are_quarantined() {
+        let (t, _src, dst) = setup();
+        let zip = t.path().join("download.zip");
+        make_zip(&zip, &[("top.txt", "1"), ("App.app/Contents/MacOS/run", "2")]);
+        set(&zip, QUARANTINE, DOWNLOADED);
+        let flag = get(&zip, QUARANTINE).expect("the archive is quarantined");
+
+        let o = run(
+            req(OpKind::Unpack { separate_dirs: true }, vec![zip.clone()], &dst),
+            no_questions,
+        );
+        assert!(o.errors.is_empty(), "{:?}", o.errors);
+        let out = dst.join("download");
+        for rel in [
+            "",
+            "top.txt",
+            "App.app",
+            "App.app/Contents/MacOS",
+            "App.app/Contents/MacOS/run",
+        ] {
+            assert_eq!(
+                get(&out.join(rel), QUARANTINE).as_ref(),
+                Some(&flag),
+                "{rel:?} is quarantined"
+            );
+        }
+        assert_eq!(
+            get(&dst, QUARANTINE),
+            None,
+            "the existing target directory is left alone"
+        );
+
+        let tmp = ops::extract_to_temp(&zip, "top.txt").unwrap();
+        assert_eq!(
+            get(&tmp, QUARANTINE).as_ref(),
+            Some(&flag),
+            "files opened from the archive too"
+        );
+
+        // An archive that wasn't downloaded quarantines nothing.
+        let local = t.path().join("local.zip");
+        make_zip(&local, &[("plain.txt", "3")]);
+        run(
+            req(OpKind::Unpack { separate_dirs: false }, vec![local], &dst),
+            no_questions,
+        );
+        assert_eq!(get(&dst.join("plain.txt"), QUARANTINE), None);
+    }
+}

@@ -869,6 +869,31 @@ fn f5_copies_to_the_other_panel() {
 }
 
 #[test]
+fn app_nap_is_held_off_while_a_file_operation_runs() {
+    let mut h = harness();
+    assert!(h.app().nap_guard.is_none(), "nothing runs yet");
+    fs::write(h.right.join("alpha.txt"), "old").unwrap();
+    h.goto("alpha.txt");
+    h.press(Key::F5, NONE);
+    h.press(Key::Enter, NONE);
+    // The copy waits for the overwrite question: it is still running.
+    h.wait("the overwrite question", |a| {
+        a.ops
+            .first()
+            .is_some_and(|o| o.progress.lock().unwrap().question.is_some())
+    });
+    assert!(h.app().busy());
+    assert!(
+        h.app().nap_guard.is_some(),
+        "macOS must not nap the app while it copies"
+    );
+    h.press(Key::Escape, NONE);
+    h.wait_ops();
+    assert!(h.app().nap_guard.is_none(), "released when the operation ends");
+    assert_eq!(fs::read_to_string(h.right.join("alpha.txt")).unwrap(), "old");
+}
+
+#[test]
 fn typing_into_a_dialog_replaces_the_selected_value() {
     let mut h = harness();
     h.goto("alpha.txt");

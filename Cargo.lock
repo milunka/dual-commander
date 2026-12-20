@@ -1362,6 +1362,7 @@ dependencies = [
  "gpui",
  "gpui_platform",
  "image",
+ "libc",
  "memchr",
  "memmap2",
  "open",

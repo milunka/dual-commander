@@ -302,6 +302,10 @@ pub struct App {
     pub(crate) title_moving: Rc<std::cell::Cell<bool>>,
     /// `quit` was called (the app is exiting).
     pub(crate) quit_requested: bool,
+    /// For the App Nap guard (set by `attach`).
+    pub(crate) executor: Option<gpui::BackgroundExecutor>,
+    /// Held while background work the user waits for runs (see `update_nap_guard`).
+    pub(crate) nap_guard: Option<gpui::ActivityGuard>,
 }
 
 impl App {
@@ -386,6 +390,8 @@ impl App {
             last_save: 0.0,
             title_moving: Rc::default(),
             quit_requested: false,
+            executor: None,
+            nap_guard: None,
         }
     }
 
@@ -2434,6 +2440,26 @@ impl App {
         let id = self.next_id();
         let h = ops::start(id, req, self.active, self.notifier.clone());
         self.ops.push(h);
+        self.update_nap_guard();
+    }
+
+    /// Background work the user waits for is running: file operations,
+    /// directory sizes, Find Files.
+    pub(crate) fn busy(&self) -> bool {
+        !self.ops.is_empty() || !self.size_jobs.is_empty() || matches!(&self.dialog, Some(Dialog::Find(f)) if f.running)
+    }
+
+    /// Hold an activity while the app is `busy`, so macOS doesn't put it into
+    /// App Nap when its window is hidden or covered. A napping app's disk I/O
+    /// is throttled: copying thousands of small files could take minutes
+    /// instead of seconds. (A no-op on other systems.)
+    pub(crate) fn update_nap_guard(&mut self) {
+        let busy = self.busy();
+        if busy && self.nap_guard.is_none() {
+            self.nap_guard = self.executor.as_ref().map(|e| e.prevent_app_nap("File operations"));
+        } else if !busy {
+            self.nap_guard = None;
+        }
     }
 
     // ------------------------------------------------------------ dialog results

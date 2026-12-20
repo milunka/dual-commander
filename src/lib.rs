@@ -15,6 +15,8 @@ pub mod icon;
 pub mod keys;
 pub mod lister;
 pub mod listing;
+#[cfg(target_os = "macos")]
+mod macos_fs;
 mod menu;
 pub mod multirename;
 mod native_menu;

@@ -94,35 +94,6 @@ pub struct Progress {
     pub errors: Vec<String>,
     pub question: Option<Question>,
     pub scanning: bool,
-    /// TEMP (issue #4 benchmark): how long the worker ran.
-    pub elapsed: Option<std::time::Duration>,
-    /// TEMP (issue #4 benchmark): scheduling state of the worker thread (macOS).
-    pub diag: String,
-}
-
-/// TEMP (issue #4 benchmark): QoS class, darwin-background state and I/O policy
-/// of the calling thread and process (macOS only).
-pub fn sched_diag() -> String {
-    #[cfg(target_os = "macos")]
-    {
-        unsafe extern "C" {
-            fn qos_class_self() -> u32;
-            fn getpriority(which: i32, who: u32) -> i32;
-            fn getiopolicy_np(iotype: i32, scope: i32) -> i32;
-        }
-        unsafe {
-            format!(
-                "qos=0x{:02x} bg(thread)={} bg(proc)={} iopol(thread)={} iopol(proc)={}",
-                qos_class_self(),
-                getpriority(3, 0),
-                getpriority(4, 0),
-                getiopolicy_np(0, 1),
-                getiopolicy_np(0, 0)
-            )
-        }
-    }
-    #[cfg(not(target_os = "macos"))]
-    String::new()
 }
 
 pub struct OpHandle {
@@ -169,13 +140,9 @@ pub fn start(id: u64, req: OpRequest, source_side: usize, notifier: Notifier) ->
     std::thread::Builder::new()
         .name("file-op".into())
         .spawn(move || {
-            let t0 = Instant::now();
-            let start_diag = sched_diag();
             w.run(req);
             {
                 let mut p = w.p.lock().unwrap();
-                p.diag = format!("start[{start_diag}] end[{}]", sched_diag());
-                p.elapsed = Some(t0.elapsed());
                 p.finished = true;
                 p.cancelled = w.cancelled();
             }

@@ -238,7 +238,6 @@ impl App {
             }
         })
         .detach();
-        app.bench_hook(window, cx);
         let entity = cx.entity();
         window.on_window_should_close(cx, move |_, cx| {
             entity.update(cx, |app, _| app.shutdown());
@@ -251,76 +250,6 @@ impl App {
         })
         .detach();
         app
-    }
-
-    /// TEMP (issue #4): `DC_BENCH="copy|pack;SRC;DEST;visible|hide|minimize"` starts the
-    /// operation by itself, prints how long it took and quits.
-    fn bench_hook(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let Ok(spec) = std::env::var("DC_BENCH") else { return };
-        self.save_on_exit = false;
-        let parts: Vec<String> = spec.split(';').map(str::to_string).collect();
-        let src = PathBuf::from(&parts[1]);
-        let dest = PathBuf::from(&parts[2]);
-        let kind = if parts[0] == "pack" {
-            OpKind::Pack {
-                base: src.parent().unwrap().to_path_buf(),
-                move_files: false,
-            }
-        } else {
-            OpKind::Copy
-        };
-        let mode = parts[3].clone();
-        cx.spawn_in(window, async move |this, cx| {
-            cx.background_executor().timer(Duration::from_millis(1500)).await;
-            let _ = this.update_in(cx, |_, window, cx| match mode.trim_end_matches("-guard") {
-                "hide" => cx.hide(),
-                "minimize" => window.minimize_window(),
-                _ => {}
-            });
-            // Give the OS time to treat the app as hidden (App Nap).
-            let wait = std::env::var("DC_BENCH_WAIT")
-                .ok()
-                .and_then(|v| v.parse().ok())
-                .unwrap_or(5000);
-            cx.background_executor().timer(Duration::from_millis(wait)).await;
-            let main_diag = crate::ops::sched_diag();
-            let guard = mode
-                .ends_with("-guard")
-                .then(|| cx.background_executor().prevent_app_nap("benchmark"));
-            let t0 = std::time::Instant::now();
-            let progress = this
-                .update(cx, |app, _| {
-                    app.start_op(crate::ops::OpRequest {
-                        kind,
-                        sources: vec![src],
-                        dest,
-                    });
-                    app.ops[0].progress.clone()
-                })
-                .unwrap();
-            loop {
-                cx.background_executor().timer(Duration::from_millis(5)).await;
-                if this.update(cx, |app, _| app.ops.is_empty()).unwrap_or(true) {
-                    break;
-                }
-            }
-            let ui = t0.elapsed().as_secs_f64();
-            drop(guard);
-            let p = progress.lock().unwrap();
-            eprintln!(
-                "DC_BENCH {:<5} {:<11} files {:>6}  worker {:7.3}s  seen by UI {:7.3}s  errors {}",
-                parts[0],
-                mode,
-                p.done_files,
-                p.elapsed.map(|d| d.as_secs_f64()).unwrap_or(f64::NAN),
-                ui,
-                p.errors.len()
-            );
-            eprintln!("DC_BENCH   main thread: {main_diag}\nDC_BENCH   worker: {}", p.diag);
-            drop(p);
-            let _ = this.update(cx, |_, cx| cx.quit());
-        })
-        .detach();
     }
 
     /// Connect the app to its window: keyboard focus and the periodic tick
